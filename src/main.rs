@@ -21,7 +21,13 @@ use telnet::{is_write_stall, negotiate_telnet, stop_waiting_for_stalled_client};
 use terminal::{TerminalType, detect_terminal_type, terminal_size};
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().collect();
+    // env::args() panics on arguments that are not valid UTF-8. No option or
+    // value accepted here contains anything but ASCII, so convert lossily and
+    // let the parser reject such an argument like any other invalid one. A
+    // non-UTF-8 program path only ever appears in messages.
+    let args: Vec<String> = env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
     let mut config = match parse_args(&args) {
         Ok(CliAction::Run(config)) => config,
         Ok(CliAction::Help { program }) => {
