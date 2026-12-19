@@ -3,6 +3,8 @@
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,6 +19,9 @@ const FRAME_PREFIX: &[u8] = b"\x1b[u";
 const TELNET_NEWLINE: &[u8] = b"\r\0\n";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const SIGTERM: i32 = 15;
+// Unthrottled frames fill an unread Unix socket buffer in well under this.
+const STALL_SETTLE_TIME: Duration = Duration::from_millis(500);
 
 struct ChildGuard {
     child: Child,
@@ -65,6 +70,32 @@ fn spawn_telnet() -> io::Result<(ChildGuard, TcpStream)> {
     // Rust 1.85's Stdio converts from OwnedFd, not directly from TcpStream.
     let child_stdin: OwnedFd = server.try_clone()?.into();
     let child_stdout: OwnedFd = server.into();
+    let child = spawn_telnet_child(child_stdin, child_stdout, &[])?;
+
+    Ok((child, client))
+}
+
+/// Like `spawn_telnet`, but over a Unix socket pair. A full Unix socket
+/// buffer blocks every further write regardless of size, which makes a
+/// stalled peer deterministic; a full TCP buffer can still absorb a few
+/// trailing bytes into its last queued segment.
+fn spawn_telnet_over_unix_socket(extra_args: &[&str]) -> io::Result<(ChildGuard, UnixStream)> {
+    let (client, server) = UnixStream::pair()?;
+    client.set_read_timeout(Some(READ_POLL_INTERVAL))?;
+    client.set_write_timeout(Some(TEST_TIMEOUT))?;
+
+    let child_stdin: OwnedFd = server.try_clone()?.into();
+    let child_stdout: OwnedFd = server.into();
+    let child = spawn_telnet_child(child_stdin, child_stdout, extra_args)?;
+
+    Ok((child, client))
+}
+
+fn spawn_telnet_child(
+    child_stdin: OwnedFd,
+    child_stdout: OwnedFd,
+    extra_args: &[&str],
+) -> io::Result<ChildGuard> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_nyancat"));
     command.args([
         "--telnet",
@@ -75,6 +106,7 @@ fn spawn_telnet() -> io::Result<(ChildGuard, TcpStream)> {
         "--no-clear",
         "--no-counter",
     ]);
+    command.args(extra_args);
 
     let child = command
         .stdin(Stdio::from(child_stdin))
@@ -82,7 +114,18 @@ fn spawn_telnet() -> io::Result<(ChildGuard, TcpStream)> {
         .stderr(Stdio::piped())
         .spawn()?;
 
-    Ok((ChildGuard { child }, client))
+    Ok(ChildGuard { child })
+}
+
+fn send_sigterm(child: &ChildGuard) -> io::Result<()> {
+    let status = Command::new("kill")
+        .args(["-TERM", &child.child.id().to_string()])
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other("kill -TERM failed"))
+    }
 }
 
 fn terminal_type(term: &[u8]) -> Vec<u8> {
@@ -107,7 +150,7 @@ fn initial_handshake() -> Vec<u8> {
 }
 
 fn read_until_contains(
-    stream: &mut TcpStream,
+    stream: &mut impl Read,
     output: &mut Vec<u8>,
     needle: &[u8],
     deadline: Instant,
@@ -124,7 +167,7 @@ fn read_until_contains(
 }
 
 fn read_until_completed_frame_with_rows(
-    stream: &mut TcpStream,
+    stream: &mut impl Read,
     output: &mut Vec<u8>,
     expected_rows: usize,
     deadline: Instant,
@@ -140,13 +183,13 @@ fn read_until_completed_frame_with_rows(
     Ok(())
 }
 
-fn drain_before(stream: &mut TcpStream, output: &mut Vec<u8>, deadline: Instant) -> io::Result<()> {
+fn drain_before(stream: &mut impl Read, output: &mut Vec<u8>, deadline: Instant) -> io::Result<()> {
     while read_chunk_before(stream, output, deadline)? {}
     Ok(())
 }
 
 fn read_chunk_before(
-    stream: &mut TcpStream,
+    stream: &mut impl Read,
     output: &mut Vec<u8>,
     deadline: Instant,
 ) -> io::Result<bool> {
@@ -276,6 +319,32 @@ fn client_half_close_ends_unbounded_session_cleanly() -> io::Result<()> {
         contains(&output, FRAME_PREFIX),
         "client disconnected before receiving a frame"
     );
+
+    Ok(())
+}
+
+#[test]
+fn sigterm_ends_session_whose_client_stopped_reading() -> io::Result<()> {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    // Benchmark pacing writes frames back to back, so the socket buffer fills
+    // and the child blocks in write() almost immediately once nobody reads.
+    let (mut child, mut client) = spawn_telnet_over_unix_socket(&["--benchmark"])?;
+    client.write_all(&initial_handshake())?;
+
+    let mut output = Vec::new();
+    read_until_contains(&mut client, &mut output, FRAME_PREFIX, deadline)?;
+    thread::sleep(STALL_SETTLE_TIME);
+
+    // The connection stays open and unread: the exit handler must not wait
+    // on this client before letting the signal end the process.
+    send_sigterm(&child)?;
+    let (status, _) = child.wait_before(deadline)?;
+    assert_eq!(
+        status.signal(),
+        Some(SIGTERM),
+        "stalled telnet child did not die from SIGTERM: {status}"
+    );
+    drop(client);
 
     Ok(())
 }

@@ -73,6 +73,8 @@ The geometric crop options (`--min-rows`, `--max-rows`, `--min-cols`, `--max-col
 
 Normal execution and unwinding panics restore the terminal through `TerminalSession` drop. Signal paths cannot rely on unwinding, so they use raw async-signal-compatible output. `SIGHUP`, `SIGINT`, `SIGPIPE`, and `SIGTERM` all restore first; hangup, interrupt, and terminate are then re-raised with their default action so callers observe the conventional signal status, while broken pipe exits successfully.
 
+The signal-path restore write is bounded. The handler waits at most one second for stdout to become writable before each write, so a reader that has stopped draining (a stalled telnet peer, a frozen terminal) cannot hold the process inside its own exit handler. When stdout stays blocked the restore sequence is skipped and the signal still ends the process with its conventional status.
+
 In clear-screen mode the animation runs on the **alternate screen buffer** (`\x1b[?1049h` at startup, `\x1b[?1049l` on restore), so the terminal's prior contents and scrollback are restored on exit instead of being cleared. The byte-exact goldens use `--no-clear`; a separate smoke path verifies alternate-screen entry and restore markers.
 
 The resize signal path only sets an atomic flag. The render loop consumes that flag, recalculates crop bounds in normal code, and (in clear-screen mode) clears the screen for that one frame so a now-narrower or shorter animation cannot leave stale cells from the previous terminal size along the right edge or below the cat.
@@ -119,7 +121,7 @@ The baseline for behavior changes is:
 - `cargo build --release`
 - Smoke paths from `RELEASE_CHECKLIST.md`
 
-`cargo test` includes a loopback TCP integration test that launches the real binary, negotiates telnet metadata, applies a mid-session NAWS resize, and exercises orderly client half-close. Injected-source unit tests ensure both poll and read errors propagate unchanged. `scripts/pty_resize_smoke.py` runs the release binary in a real controlling PTY and changes its window size through `TIOCSWINSZ`, covering the kernel SIGWINCH, stdout ioctl, reflow, and terminal-restore path on Linux and macOS. The release gate also gives telnet mode a write-only stdin descriptor to ensure a real `EBADF` read remains a reported process error.
+`cargo test` includes a loopback TCP integration test that launches the real binary, negotiates telnet metadata, applies a mid-session NAWS resize, and exercises orderly client half-close. A Unix-socket variant leaves the connection unread until the child blocks in `write`, then checks that `SIGTERM` still ends it. Injected-source unit tests ensure both poll and read errors propagate unchanged. `scripts/pty_resize_smoke.py` runs the release binary in a real controlling PTY and changes its window size through `TIOCSWINSZ`, covering the kernel SIGWINCH, stdout ioctl, reflow, and terminal-restore path on Linux and macOS. The release gate also gives telnet mode a write-only stdin descriptor to ensure a real `EBADF` read remains a reported process error.
 
 For render or terminal-output changes, compare smoke output against the committed goldens and inspect whether changed bytes are intentional. Keep network tests on loopback with ephemeral ports, and do not replace the PTY smoke with a manually delivered signal that would bypass the kernel resize path.
 

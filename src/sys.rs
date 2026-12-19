@@ -8,6 +8,7 @@ const SIGPIPE: i32 = 13;
 const SIGTERM: i32 = 15;
 const SIGWINCH: i32 = 28;
 const POLLIN: i16 = 0x001;
+const POLLOUT: i16 = 0x004;
 const POLLERR: i16 = 0x008;
 const POLLHUP: i16 = 0x010;
 const POLLNVAL: i16 = 0x020;
@@ -205,9 +206,17 @@ pub fn read_stdin(buffer: &mut [u8]) -> io::Result<StdinRead> {
     }
 }
 
-pub fn write_stdout_raw(data: &[u8]) {
+/// Writes `data` to stdout for the signal path, giving up as soon as stdout
+/// accepts no more bytes for `stall_timeout`. A plain blocking write here would
+/// pin the process inside its own exit handler whenever the reader has stopped
+/// draining (a stalled telnet peer, a frozen terminal). Only poll(2) and
+/// write(2) are used, both of which are async-signal-safe.
+pub fn write_stdout_raw(data: &[u8], stall_timeout: PollTimeout) {
     let mut remaining = data;
     while !remaining.is_empty() {
+        if !stdout_writable_within(stall_timeout) {
+            break;
+        }
         let written = unsafe {
             write(
                 Fd::STDOUT.as_raw(),
@@ -220,6 +229,20 @@ pub fn write_stdout_raw(data: &[u8]) {
         }
         remaining = &remaining[written as usize..];
     }
+}
+
+/// Reports whether stdout will take bytes within `timeout`. An interrupted or
+/// failed poll counts as "not writable" so signal-path callers never wait
+/// longer than one timeout per attempt.
+fn stdout_writable_within(timeout: PollTimeout) -> bool {
+    let mut fds = PollFd {
+        fd: Fd::STDOUT.as_raw(),
+        events: POLLOUT,
+        revents: 0,
+    };
+
+    let rc = unsafe { poll(&mut fds, 1, timeout.as_raw()) };
+    rc > 0 && (fds.revents & POLLOUT) != 0
 }
 
 pub fn ignore_signal(signal_kind: Signal) -> bool {
