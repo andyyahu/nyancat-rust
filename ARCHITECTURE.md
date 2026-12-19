@@ -31,7 +31,7 @@ This document records the current module boundaries and the design constraints t
 | `animation.rs` | Raw frame data, frame dimensions, `FrameSymbol`, and frame symbol accessors. |
 | `cli.rs` | `Config`, crop option types, CLI actions, CLI errors, and option parsing. |
 | `terminal.rs` | Positive terminal size type, terminal size detection adapter, and terminal type classification. |
-| `telnet.rs` | Telnet parser, negotiation state, byte-source abstraction, negotiated terminal metadata, and mid-session input draining (`SessionInput`). |
+| `telnet.rs` | Telnet parser, negotiation state, byte-source abstraction, negotiated terminal metadata, mid-session input draining (`SessionInput`), and the write stall timeout policy. |
 | `render.rs` | Render orchestration, `RenderState`, frame composition, intro output, resize handling, and `RunOutcome`. |
 | `render/palette.rs` | Terminal-specific palette tables and O(1) frame-symbol lookup. |
 | `render/frame_buffer.rs` | Reusable frame byte buffer, telnet newline conversion, and frame prefix helpers. |
@@ -87,6 +87,7 @@ Telnet support is intentionally synchronous:
 - `TelnetNegotiation` handles typed command / option state transitions and output bytes.
 - `ByteSource` lets tests drive negotiation with scripted input.
 - `TimeoutReader` is the production stdin/poll source.
+- Negotiation parses through a `SessionInput` and returns it with the terminal metadata (`TelnetSession`). Bytes the reader had already fetched when negotiation ended are fed through it first, so a window-size update that arrives with the handshake sizes the very first frame and a command split across the end of negotiation is still framed correctly.
 - `SessionInput` drains client bytes between frames after negotiation: bounded mid-session NAWS updates reflow the animation (with the same one-shot screen clear as a local resize), EOF ends the session cleanly, and genuine poll/read failures propagate as I/O errors. Reads are capped per frame so a flooding client cannot starve rendering. This is a **fork-specific divergence** — the historical C implementation never reads the connection after negotiation, so client resizes were ignored and client bytes accumulated unread.
 
 Writes are bounded as well. When stdout is a socket, telnet startup arms a 30-second send timeout on it (`SO_SNDTIMEO`, set through std in `sys.rs`). A client that stays connected but accepts no bytes for that long makes the pending write fail; the session then ends as a clean disconnect and frees its slot in the supervisor's connection budget instead of blocking in `write` indefinitely. The clock only runs while a write is waiting, so a slow client that still drains is unaffected, and any partial progress restarts it. This is also a **fork-specific divergence**. When stdout is not a socket there is nothing to arm and writes block as before.

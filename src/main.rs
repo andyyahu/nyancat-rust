@@ -61,10 +61,10 @@ fn main() -> ExitCode {
     }
     let telnet_mode = config.telnet;
 
-    let (term, mut terminal_size) = if config.telnet {
+    let (term, mut terminal_size, telnet_input) = if config.telnet {
         let mut stdout = io::stdout().lock();
-        let info = match negotiate_telnet(&mut stdout) {
-            Ok(info) => info,
+        let session = match negotiate_telnet(&mut stdout) {
+            Ok(session) => session,
             Err(error) => {
                 stop_waiting_for_stalled_client(&error);
                 let clean_disconnect = is_clean_disconnect(&error, true);
@@ -76,9 +76,13 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        (info.term, info.size.unwrap_or_default())
+        (
+            session.info.term,
+            session.info.size.unwrap_or_default(),
+            Some(session.input),
+        )
     } else {
-        (env::var("TERM").ok(), terminal_size())
+        (env::var("TERM").ok(), terminal_size(), None)
     };
 
     let mut terminal_type = detect_terminal_type(term.as_deref(), terminal_size);
@@ -110,7 +114,7 @@ fn main() -> ExitCode {
     let mut benchmark_report = None;
     let mut run_error = None;
 
-    let exit_code = match run(config, state, palette) {
+    let exit_code = match run(config, state, palette, telnet_input) {
         Ok(RunOutcome::Finished {
             clear_screen,
             benchmark,

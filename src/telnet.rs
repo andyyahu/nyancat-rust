@@ -96,6 +96,10 @@ impl TelnetOption {
 
 trait ByteSource {
     fn read_byte(&mut self, deadline: Instant) -> io::Result<Option<u8>>;
+
+    /// Removes and returns the bytes this source has already taken from the
+    /// client but not yet handed out through `read_byte`. Never reads more.
+    fn take_buffered(&mut self) -> Vec<u8>;
 }
 
 struct TimeoutReader {
@@ -145,6 +149,12 @@ impl ByteSource for TimeoutReader {
             }
         }
     }
+
+    fn take_buffered(&mut self) -> Vec<u8> {
+        let buffered = self.buffer[self.head..self.tail].to_vec();
+        self.head = self.tail;
+        buffered
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -175,6 +185,10 @@ impl SessionSource for StdinSessionSource {
 /// a closed connection ends the session instead of piling up unread input.
 /// The historical C implementation never reads the connection after
 /// negotiation; this is a fork-specific improvement.
+///
+/// Negotiation parses through the same instance and then hands it to the
+/// render loop, so a command that straddles the end of negotiation is still
+/// framed correctly.
 pub(crate) struct SessionInput {
     parser: TelnetParser,
 }
@@ -184,7 +198,7 @@ pub(crate) struct SessionInput {
 const MAX_READS_PER_POLL: usize = 4;
 
 impl SessionInput {
-    pub(crate) fn new() -> Self {
+    fn new() -> Self {
         Self {
             parser: TelnetParser::new(),
         }
@@ -336,6 +350,13 @@ impl TelnetState {
 pub(crate) struct TelnetInfo {
     pub(crate) term: Option<String>,
     pub(crate) size: Option<TerminalSize>,
+}
+
+/// The outcome of negotiation: what the client reported about its terminal,
+/// plus the input state the render loop continues from.
+pub(crate) struct TelnetSession {
+    pub(crate) info: TelnetInfo,
+    pub(crate) input: SessionInput,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -633,7 +654,7 @@ impl TelnetNegotiation {
     }
 }
 
-pub(crate) fn negotiate_telnet(out: &mut impl Write) -> io::Result<TelnetInfo> {
+pub(crate) fn negotiate_telnet(out: &mut impl Write) -> io::Result<TelnetSession> {
     // Telnet mode is normally handed a connected socket (socket activation,
     // inetd). When stdout is something else, e.g. a file in the smoke tests,
     // there is no send timeout to arm and writes behave as before.
@@ -665,12 +686,12 @@ pub(crate) fn stop_waiting_for_stalled_client(error: &io::Error) {
 fn negotiate_telnet_with_source(
     out: &mut impl Write,
     input: &mut impl ByteSource,
-) -> io::Result<TelnetInfo> {
+) -> io::Result<TelnetSession> {
     let mut negotiation = TelnetNegotiation::new();
     out.write_all(&negotiation.initial_output())?;
     out.flush()?;
 
-    let mut parser = TelnetParser::new();
+    let mut session_input = SessionInput::new();
     let mut deadline = Instant::now() + Duration::from_secs(1);
 
     while !negotiation.is_complete() {
@@ -678,7 +699,7 @@ fn negotiate_telnet_with_source(
             break;
         };
 
-        let Some(event) = parser.push(byte) else {
+        let Some(event) = session_input.parser.push(byte) else {
             continue;
         };
         let step = negotiation.handle_event(event);
@@ -695,7 +716,19 @@ fn negotiate_telnet_with_source(
         }
     }
 
-    Ok(negotiation.into_info())
+    let mut info = negotiation.into_info();
+    // The reader fetches client bytes in chunks, so it may already hold input
+    // that arrived right behind the answers that completed negotiation, such
+    // as a window-size update sent in the same segment. Treat those bytes
+    // like any later session input instead of dropping them with the reader.
+    if let Some(size) = session_input.feed(&input.take_buffered()) {
+        info.size = Some(size);
+    }
+
+    Ok(TelnetSession {
+        info,
+        input: session_input,
+    })
 }
 
 #[cfg(test)]
@@ -767,6 +800,28 @@ mod tests {
             self.position += 1;
             Ok(Some(byte))
         }
+
+        fn take_buffered(&mut self) -> Vec<u8> {
+            let buffered = self.bytes[self.position..].to_vec();
+            self.position = self.bytes.len();
+            buffered
+        }
+    }
+
+    fn scripted_handshake(width: u16, height: u16) -> Vec<u8> {
+        let mut bytes = vec![
+            IAC,
+            command(TelnetCommand::Will),
+            option(TelnetOption::TTYPE),
+            IAC,
+            command(TelnetCommand::Sb),
+            option(TelnetOption::TTYPE),
+            0,
+        ];
+        bytes.extend_from_slice(b"xterm");
+        bytes.extend_from_slice(&[IAC, command(TelnetCommand::Se)]);
+        bytes.extend(naws(width, height));
+        bytes
     }
 
     #[test]
@@ -1141,7 +1196,9 @@ mod tests {
         ]);
         let mut output = Vec::new();
 
-        let info = negotiate_telnet_with_source(&mut output, &mut input).unwrap();
+        let info = negotiate_telnet_with_source(&mut output, &mut input)
+            .unwrap()
+            .info;
 
         assert_eq!(info.term.as_deref(), Some("xterm"));
         assert_eq!(info.size, Some(TerminalSize::new(100, 40)));
@@ -1161,7 +1218,9 @@ mod tests {
         let mut input = ScriptedByteSource::new(Vec::new());
         let mut output = Vec::new();
 
-        let info = negotiate_telnet_with_source(&mut output, &mut input).unwrap();
+        let info = negotiate_telnet_with_source(&mut output, &mut input)
+            .unwrap()
+            .info;
 
         assert_eq!(info, TelnetInfo::default());
         assert!(contains(
@@ -1172,6 +1231,46 @@ mod tests {
             &output,
             &option_command(TelnetCommand::Do, TelnetOption::NAWS)
         ));
+    }
+
+    #[test]
+    fn negotiation_applies_window_size_read_ahead_with_the_handshake() {
+        let mut script = scripted_handshake(80, 24);
+        script.extend(naws(40, 12));
+        let mut input = ScriptedByteSource::new(script);
+        let mut output = Vec::new();
+
+        let session = negotiate_telnet_with_source(&mut output, &mut input).unwrap();
+
+        assert_eq!(session.info.term.as_deref(), Some("xterm"));
+        assert_eq!(session.info.size, Some(TerminalSize::new(40, 12)));
+    }
+
+    #[test]
+    fn negotiation_ignores_oversized_window_size_read_ahead() {
+        let mut script = scripted_handshake(80, 24);
+        script.extend(naws(MAX_NAWS_WIDTH + 1, 24));
+        let mut input = ScriptedByteSource::new(script);
+        let mut output = Vec::new();
+
+        let session = negotiate_telnet_with_source(&mut output, &mut input).unwrap();
+
+        assert_eq!(session.info.size, Some(TerminalSize::new(80, 24)));
+    }
+
+    #[test]
+    fn session_input_finishes_a_command_split_across_negotiation_end() {
+        let update = naws(40, 12);
+        let (read_ahead, later) = update.split_at(5);
+        let mut script = scripted_handshake(80, 24);
+        script.extend_from_slice(read_ahead);
+        let mut input = ScriptedByteSource::new(script);
+        let mut output = Vec::new();
+
+        let mut session = negotiate_telnet_with_source(&mut output, &mut input).unwrap();
+
+        assert_eq!(session.info.size, Some(TerminalSize::new(80, 24)));
+        assert_eq!(session.input.feed(later), Some(TerminalSize::new(40, 12)));
     }
 
     fn naws(width: u16, height: u16) -> Vec<u8> {

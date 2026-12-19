@@ -274,8 +274,8 @@ fn mid_session_naws_reflows_over_tcp() -> io::Result<()> {
     let mut output = Vec::new();
     read_until_contains(&mut client, &mut output, FRAME_PREFIX, deadline)?;
 
-    // Send this only after rendering starts. If it accompanied the initial
-    // handshake, the negotiation reader could prefetch and then discard it.
+    // Send this only after rendering starts, so it is picked up by the
+    // per-frame drain rather than by the hand-over from negotiation.
     client.write_all(&window_size(40, 10))?;
     read_until_completed_frame_with_rows(&mut client, &mut output, 9, deadline)?;
     client.shutdown(Shutdown::Write)?;
@@ -298,6 +298,38 @@ fn mid_session_naws_reflows_over_tcp() -> io::Result<()> {
     assert!(
         row_counts.contains(&9),
         "40x10 NAWS update did not reflow a later frame: {row_counts:?}"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn naws_sent_with_the_handshake_sizes_the_first_frame() -> io::Result<()> {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let (mut child, mut client) = spawn_telnet()?;
+
+    // One write, so the update sits in the same read as the answers that
+    // complete negotiation and is already buffered when negotiation ends.
+    let mut handshake = initial_handshake();
+    handshake.extend(window_size(40, 10));
+    client.write_all(&handshake)?;
+
+    let mut output = Vec::new();
+    read_until_completed_frame_with_rows(&mut client, &mut output, 9, deadline)?;
+    client.shutdown(Shutdown::Write)?;
+    drain_before(&mut client, &mut output, deadline)?;
+
+    let (status, stderr) = child.wait_before(deadline)?;
+    assert!(
+        status.success(),
+        "telnet child exited with {status}: {}",
+        String::from_utf8_lossy(&stderr)
+    );
+
+    let row_counts = completed_frame_row_counts(&output);
+    assert_eq!(
+        row_counts[0], 9,
+        "40x10 NAWS sent with the handshake was not applied before the first frame: {row_counts:?}"
     );
 
     Ok(())
