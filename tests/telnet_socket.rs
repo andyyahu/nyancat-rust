@@ -58,6 +58,14 @@ impl Drop for ChildGuard {
 }
 
 fn spawn_telnet() -> io::Result<(ChildGuard, TcpStream)> {
+    let (client, server) = loopback_connection()?;
+    let child = spawn_telnet_on(server)?;
+
+    Ok((child, client))
+}
+
+/// Returns the client and server ends of a fresh loopback TCP connection.
+fn loopback_connection() -> io::Result<(TcpStream, TcpStream)> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let client = TcpStream::connect(listener.local_addr()?)?;
     let (server, _) = listener.accept()?;
@@ -67,12 +75,14 @@ fn spawn_telnet() -> io::Result<(ChildGuard, TcpStream)> {
     client.set_write_timeout(Some(TEST_TIMEOUT))?;
     server.set_nodelay(true)?;
 
+    Ok((client, server))
+}
+
+fn spawn_telnet_on(server: TcpStream) -> io::Result<ChildGuard> {
     // Rust 1.85's Stdio converts from OwnedFd, not directly from TcpStream.
     let child_stdin: OwnedFd = server.try_clone()?.into();
     let child_stdout: OwnedFd = server.into();
-    let child = spawn_telnet_child(child_stdin, child_stdout, &[])?;
-
-    Ok((child, client))
+    spawn_telnet_child(child_stdin, child_stdout, &[])
 }
 
 /// Like `spawn_telnet`, but over a Unix socket pair. A full Unix socket
@@ -345,6 +355,36 @@ fn sigterm_ends_session_whose_client_stopped_reading() -> io::Result<()> {
         "stalled telnet child did not die from SIGTERM: {status}"
     );
     drop(client);
+
+    Ok(())
+}
+
+#[test]
+fn telnet_session_arms_a_write_timeout_on_its_socket() -> io::Result<()> {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let (mut client, server) = loopback_connection()?;
+    // The send timeout is a property of the socket rather than of one
+    // descriptor, so this duplicate observes what the child configures.
+    let observer = server.try_clone()?;
+    assert_eq!(observer.write_timeout()?, None);
+
+    let mut child = spawn_telnet_on(server)?;
+    client.write_all(&initial_handshake())?;
+    let mut output = Vec::new();
+    read_until_contains(&mut client, &mut output, FRAME_PREFIX, deadline)?;
+
+    let stall_timeout = observer.write_timeout()?;
+    assert!(
+        stall_timeout.is_some_and(|timeout| timeout >= Duration::from_secs(1)),
+        "telnet child left its socket without a usable write timeout: {stall_timeout:?}"
+    );
+
+    // Close the duplicate first so the child's exit closes the connection.
+    drop(observer);
+    client.shutdown(Shutdown::Write)?;
+    drain_before(&mut client, &mut output, deadline)?;
+    let (status, _) = child.wait_before(deadline)?;
+    assert!(status.success(), "telnet child exited with {status}");
 
     Ok(())
 }

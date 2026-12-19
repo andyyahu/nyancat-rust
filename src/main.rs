@@ -17,7 +17,7 @@ use std::env;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::Duration;
-use telnet::negotiate_telnet;
+use telnet::{is_write_stall, negotiate_telnet, stop_waiting_for_stalled_client};
 use terminal::{TerminalType, detect_terminal_type, terminal_size};
 
 fn main() -> ExitCode {
@@ -66,6 +66,7 @@ fn main() -> ExitCode {
         let info = match negotiate_telnet(&mut stdout) {
             Ok(info) => info,
             Err(error) => {
+                stop_waiting_for_stalled_client(&error);
                 let clean_disconnect = is_clean_disconnect(&error, true);
                 drop(stdout);
                 if clean_disconnect {
@@ -119,6 +120,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
+            if telnet_mode {
+                stop_waiting_for_stalled_client(&error);
+            }
             if is_clean_disconnect(&error, telnet_mode) {
                 ExitCode::SUCCESS
             } else {
@@ -147,13 +151,14 @@ fn no_color_requested() -> bool {
 fn is_clean_disconnect(error: &io::Error, telnet_mode: bool) -> bool {
     error.kind() == io::ErrorKind::BrokenPipe
         || telnet_mode
-            && matches!(
-                error.kind(),
-                io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::ConnectionAborted
-                    | io::ErrorKind::NotConnected
-                    | io::ErrorKind::UnexpectedEof
-            )
+            && (is_write_stall(error)
+                || matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::NotConnected
+                        | io::ErrorKind::UnexpectedEof
+                ))
 }
 
 #[cfg(test)]
@@ -174,6 +179,16 @@ mod tests {
 
         assert!(!is_clean_disconnect(&error, false));
         assert!(is_clean_disconnect(&error, true));
+    }
+
+    #[test]
+    fn stalled_write_is_clean_only_in_telnet_mode() {
+        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut] {
+            let error = io::Error::new(kind, "client stopped reading");
+
+            assert!(!is_clean_disconnect(&error, false));
+            assert!(is_clean_disconnect(&error, true));
+        }
     }
 
     #[test]

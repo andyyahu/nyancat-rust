@@ -83,6 +83,7 @@ The automated smoke checks also verify key output markers:
 - TrueColor output uses 24-bit escape sequences and does not emit 256-color sequences.
 - telnet output starts with negotiation bytes and uses CR NUL LF newline markers.
 - loopback TCP tests launch the real binary, reflow from an 80x24 to a 40x10 NAWS viewport, and treat a client write-half-close as an orderly disconnect.
+- a telnet client that stops reading cannot block `SIGTERM`, and telnet sessions arm a write stall timeout on their socket.
 - `--no-counter` smoke paths do not print counter text.
 - clear-screen startup enters and restores the alternate screen; SIGTERM smokes verify signal-path restore and status 143 even when stdout closes during cleanup.
 - the PTY smoke changes a controlling terminal from 80x24 to 40x10 and verifies kernel-delivered SIGWINCH reflow plus final restore bytes.

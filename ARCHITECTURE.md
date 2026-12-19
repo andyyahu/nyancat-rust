@@ -38,7 +38,7 @@ This document records the current module boundaries and the design constraints t
 | `render/render_loop.rs` | Frame index advancement, frame-limit tracking, and target-delay sleeping. |
 | `render/benchmark.rs` | Benchmark frame accounting and stable report formatting. |
 | `runtime.rs` | Terminal restore sequences, signal handlers, resize flag, and session RAII guard. |
-| `sys.rs` | Unix FFI declarations and safe wrappers for signals, typed poll/read outcomes, write, ioctl, and `_exit`. |
+| `sys.rs` | Unix FFI declarations and safe wrappers for signals, typed poll/read outcomes, write, ioctl, the stdout send timeout, and `_exit`. |
 | `main.rs` | Process-level composition and exit-code decisions. |
 
 ## Data Flow
@@ -89,6 +89,8 @@ Telnet support is intentionally synchronous:
 - `TimeoutReader` is the production stdin/poll source.
 - `SessionInput` drains client bytes between frames after negotiation: bounded mid-session NAWS updates reflow the animation (with the same one-shot screen clear as a local resize), EOF ends the session cleanly, and genuine poll/read failures propagate as I/O errors. Reads are capped per frame so a flooding client cannot starve rendering. This is a **fork-specific divergence** — the historical C implementation never reads the connection after negotiation, so client resizes were ignored and client bytes accumulated unread.
 
+Writes are bounded as well. When stdout is a socket, telnet startup arms a 30-second send timeout on it (`SO_SNDTIMEO`, set through std in `sys.rs`). A client that stays connected but accepts no bytes for that long makes the pending write fail; the session then ends as a clean disconnect and frees its slot in the supervisor's connection budget instead of blocking in `write` indefinitely. The clock only runs while a write is waiting, so a slow client that still drains is unaffected, and any partial progress restarts it. This is also a **fork-specific divergence**. When stdout is not a socket there is nothing to arm and writes block as before.
+
 Do not introduce async unless the deployment model changes. The current tool speaks telnet over stdin/stdout for socket activation, inetd, or similar supervisors.
 
 ## Error Policy
@@ -98,7 +100,7 @@ Use `io::Result` where the domain is already I/O-bound. Add an app-level error e
 Current process policy:
 
 - CLI errors print a stable user-facing message and exit failure.
-- Broken pipe is treated as successful termination (a downstream reader closing the pipe, e.g. `| head`, is normal). Connection-reset-style errors are also clean termination in telnet mode.
+- Broken pipe is treated as successful termination (a downstream reader closing the pipe, e.g. `| head`, is normal). Connection-reset-style errors are also clean termination in telnet mode, and so is a write that times out because the client stopped reading.
 - Other runtime I/O errors print after terminal restore and exit failure, so callers, scripts, and the included systemd unit can detect a genuine failure.
 
 ## Performance Policy
@@ -121,7 +123,7 @@ The baseline for behavior changes is:
 - `cargo build --release`
 - Smoke paths from `RELEASE_CHECKLIST.md`
 
-`cargo test` includes a loopback TCP integration test that launches the real binary, negotiates telnet metadata, applies a mid-session NAWS resize, and exercises orderly client half-close. A Unix-socket variant leaves the connection unread until the child blocks in `write`, then checks that `SIGTERM` still ends it. Injected-source unit tests ensure both poll and read errors propagate unchanged. `scripts/pty_resize_smoke.py` runs the release binary in a real controlling PTY and changes its window size through `TIOCSWINSZ`, covering the kernel SIGWINCH, stdout ioctl, reflow, and terminal-restore path on Linux and macOS. The release gate also gives telnet mode a write-only stdin descriptor to ensure a real `EBADF` read remains a reported process error.
+`cargo test` includes a loopback TCP integration test that launches the real binary, negotiates telnet metadata, applies a mid-session NAWS resize, and exercises orderly client half-close. A Unix-socket variant leaves the connection unread until the child blocks in `write`, then checks that `SIGTERM` still ends it, and another test confirms that a telnet session arms the write stall timeout on its socket. The 30-second expiry itself is covered by a unit test of the socket option with a short timeout rather than by waiting it out in the gate. Injected-source unit tests ensure both poll and read errors propagate unchanged. `scripts/pty_resize_smoke.py` runs the release binary in a real controlling PTY and changes its window size through `TIOCSWINSZ`, covering the kernel SIGWINCH, stdout ioctl, reflow, and terminal-restore path on Linux and macOS. The release gate also gives telnet mode a write-only stdin descriptor to ensure a real `EBADF` read remains a reported process error.
 
 For render or terminal-output changes, compare smoke output against the committed goldens and inspect whether changed bytes are intentional. Keep network tests on loopback with ephemeral ports, and do not replace the PTY smoke with a manually delivered signal that would bypass the kernel resize path.
 

@@ -16,6 +16,17 @@ const MAX_NAWS_WIDTH: u16 = 512;
 const MAX_NAWS_HEIGHT: u16 = 256;
 const MAX_NAWS_VIEWPORT_AREA: u32 = 65_536;
 
+// A client that stays connected but stops reading would otherwise hold its
+// process, and with it one slot of the supervisor's connection budget, in a
+// blocking write for as long as it likes. The timeout only runs while a write
+// is waiting and the client accepts no bytes at all, so a slow link that
+// still drains is unaffected, and a paused client is dropped only after the
+// socket buffers have filled up as well.
+const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+// Used once a write has stalled: the smallest timeout the socket accepts, so
+// later writes to the same client fail immediately.
+const ABANDONED_WRITE_TIMEOUT: Duration = Duration::from_millis(1);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TelnetCommand {
     Se,
@@ -623,8 +634,32 @@ impl TelnetNegotiation {
 }
 
 pub(crate) fn negotiate_telnet(out: &mut impl Write) -> io::Result<TelnetInfo> {
+    // Telnet mode is normally handed a connected socket (socket activation,
+    // inetd). When stdout is something else, e.g. a file in the smoke tests,
+    // there is no send timeout to arm and writes behave as before.
+    let _ = sys::set_stdout_send_timeout(WRITE_STALL_TIMEOUT);
+
     let mut input = TimeoutReader::new();
     negotiate_telnet_with_source(out, &mut input)
+}
+
+/// Whether `error` is a blocking write that ran into the send timeout (or the
+/// transport's own timeout): the client is unreachable or has stopped reading.
+pub(crate) fn is_write_stall(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
+}
+
+/// Call before tearing a session down on `error`. After a stalled write
+/// nothing more will reach this client, so let the terminal restore and the
+/// final stdout flush fail at once instead of each waiting out another full
+/// stall timeout.
+pub(crate) fn stop_waiting_for_stalled_client(error: &io::Error) {
+    if is_write_stall(error) {
+        let _ = sys::set_stdout_send_timeout(ABANDONED_WRITE_TIMEOUT);
+    }
 }
 
 fn negotiate_telnet_with_source(

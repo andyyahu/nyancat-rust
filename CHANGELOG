@@ -27,6 +27,7 @@ Unreleased (Rust Edition)
         * Added real PTY resize and loopback telnet session regression tests.
     * DECEMBER 2026:
         * Exit signals now end the process even when stdout is blocked by a reader that stopped draining.
+        * Telnet sessions now end when the client accepts no output for 30 seconds instead of holding a connection slot forever.
     * DOCUMENTATION:
         * Updated README.md, nyancat.1, release checklist, architecture notes, and benchmark snapshots.
 

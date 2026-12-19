@@ -1,5 +1,7 @@
 use std::ffi::c_void;
 use std::io;
+use std::net::TcpStream;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::time::Duration;
 
 const SIGHUP: i32 = 1;
@@ -245,6 +247,24 @@ fn stdout_writable_within(timeout: PollTimeout) -> bool {
     rc > 0 && (fds.revents & POLLOUT) != 0
 }
 
+/// Bounds how long a blocking write to the socket behind stdout may wait for
+/// the peer to accept more bytes. Once the wait exceeds `timeout` the write
+/// fails with `WouldBlock` instead of sleeping until the peer drains. Fails
+/// (typically `ENOTSOCK`) when stdout is not a socket.
+pub fn set_stdout_send_timeout(timeout: Duration) -> io::Result<()> {
+    set_send_timeout(io::stdout().as_fd(), timeout)
+}
+
+fn set_send_timeout(fd: BorrowedFd<'_>, timeout: Duration) -> io::Result<()> {
+    // The send timeout belongs to the socket, not to one descriptor, so
+    // setting it through a short-lived duplicate also governs writes through
+    // `fd`. Going through std keeps the per-platform option number and
+    // timeval layout out of this file; `TcpStream` is only the handle type,
+    // and the option applies to any socket family.
+    let socket = TcpStream::from(fd.try_clone_to_owned()?);
+    socket.set_write_timeout(Some(timeout))
+}
+
 pub fn ignore_signal(signal_kind: Signal) -> bool {
     let previous = unsafe { signal(signal_kind.number(), SIG_IGN) };
     previous != SIG_ERR
@@ -264,6 +284,10 @@ pub fn exit(status: i32) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    use std::time::Instant;
 
     #[test]
     fn signal_numbers_match_existing_unix_values() {
@@ -284,5 +308,32 @@ mod tests {
             PollTimeout::from_duration(Duration::from_millis(i32::MAX as u64 + 1)).as_raw(),
             i32::MAX
         );
+    }
+
+    #[test]
+    fn send_timeout_fails_writes_to_a_peer_that_never_reads() {
+        let (mut writer, _unread_peer) = UnixStream::pair().unwrap();
+        set_send_timeout(writer.as_fd(), Duration::from_millis(50)).unwrap();
+
+        let started = Instant::now();
+        let chunk = [0u8; 16 * 1024];
+        let error = loop {
+            if let Err(error) = writer.write(&chunk) {
+                break error;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "writes to an unread socket never stalled"
+            );
+        };
+
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn send_timeout_is_rejected_for_non_sockets() {
+        let file = File::open("/dev/null").unwrap();
+
+        assert!(set_send_timeout(file.as_fd(), Duration::from_secs(1)).is_err());
     }
 }
