@@ -25,16 +25,12 @@ fn main() -> ExitCode {
     let mut config = match parse_args(&args) {
         Ok(CliAction::Run(config)) => config,
         Ok(CliAction::Help { program }) => {
-            print_usage(
+            return exit_after_printing(print_usage(
                 &program,
                 io::stdout().is_terminal() && !no_color_requested(),
-            );
-            return ExitCode::SUCCESS;
+            ));
         }
-        Ok(CliAction::Version) => {
-            print_version();
-            return ExitCode::SUCCESS;
-        }
+        Ok(CliAction::Version) => return exit_after_printing(print_version()),
         Err(error) => {
             let program = args.first().map_or("nyancat", String::as_str);
             let _ = writeln!(io::stderr(), "nyancat: {error}");
@@ -146,6 +142,19 @@ fn main() -> ExitCode {
     }
 
     exit_code
+}
+
+/// Applies the runtime write policy to `--help` and `--version`: a reader that
+/// closed the pipe is a normal ending, any other write failure is reported.
+fn exit_after_printing(result: io::Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if is_clean_disconnect(&error, false) => ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "nyancat: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn no_color_requested() -> bool {

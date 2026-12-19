@@ -176,7 +176,7 @@ scripts/release_archive.sh
 - `src/runtime.rs` - Exit and signal handling
 - `src/sys.rs` - Unix FFI bindings
 - `scripts/` - Release verification, PTY smoke, and benchmark helpers
-- `tests/` - Loopback telnet integration tests and byte-exact golden fixtures
+- `tests/` - Loopback telnet and process-level CLI integration tests, and byte-exact golden fixtures
 - `systemd/` - Systemd service files for telnet server integration
 
 ### Engineering docs

@@ -1,5 +1,6 @@
 use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH};
 use std::fmt;
+use std::io::{self, Write};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -684,12 +685,25 @@ fn usage_text_with_style(program: &str, styled: bool) -> String {
     usage
 }
 
-pub(crate) fn print_usage(program: &str, styled: bool) {
-    print!("{}", usage_text_with_style(program, styled));
+pub(crate) fn print_usage(program: &str, styled: bool) -> io::Result<()> {
+    write_stdout(&usage_text_with_style(program, styled))
 }
 
-pub(crate) fn print_version() {
-    println!("nyancat {}", env!("CARGO_PKG_VERSION"));
+pub(crate) fn print_version() -> io::Result<()> {
+    write_stdout(&version_text())
+}
+
+fn version_text() -> String {
+    format!("nyancat {}\n", env!("CARGO_PKG_VERSION"))
+}
+
+/// `print!` panics when stdout rejects the write, which turns `--help | head`
+/// racing a closed pipe, or a full disk, into exit status 101. Report the
+/// failure to the caller instead so it can apply the normal exit policy.
+fn write_stdout(text: &str) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(text.as_bytes())?;
+    stdout.flush()
 }
 
 #[cfg(test)]
@@ -920,6 +934,14 @@ mod tests {
         assert_eq!(
             config.crop.rows.resolve(AxisRange::new(0, 0)).as_pair(),
             (20, 44)
+        );
+    }
+
+    #[test]
+    fn version_text_is_one_line_with_the_package_version() {
+        assert_eq!(
+            version_text(),
+            concat!("nyancat ", env!("CARGO_PKG_VERSION"), "\n")
         );
     }
 

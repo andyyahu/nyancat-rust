@@ -88,7 +88,7 @@ The automated smoke checks also verify key output markers:
 - clear-screen startup enters and restores the alternate screen; SIGTERM smokes verify signal-path restore and status 143 even when stdout closes during cleanup.
 - the PTY smoke changes a controlling terminal from 80x24 to 40x10 and verifies kernel-delivered SIGWINCH reflow plus final restore bytes.
 - redirected help and benchmark diagnostics do not contain terminal styling.
-- genuine local/telnet write failures and an invalid telnet input descriptor return non-zero.
+- genuine local/telnet write failures and an invalid telnet input descriptor return non-zero; `--help` and `--version` report a failed write the same way and exit cleanly when the reader has closed the pipe.
 
 ## Benchmarking
 
