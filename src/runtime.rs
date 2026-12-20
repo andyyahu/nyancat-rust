@@ -39,6 +39,13 @@ impl TerminalSession {
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
+        // The run is over and its outcome is already decided. When it ended
+        // on a write error the reader is usually gone, so the restore write
+        // below would raise SIGPIPE, and the handler would end the process
+        // with status 0 before that error is reported. Ignore the signal for
+        // the rest of the process instead: the restore write then simply
+        // fails, and so does anything printed to a closed stderr afterwards.
+        let _ = sys::ignore_signal(sys::Signal::Pipe);
         let _ = restore_terminal(self.clear_screen);
     }
 }
