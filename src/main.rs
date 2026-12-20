@@ -17,24 +17,26 @@ use std::env;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::Duration;
-use telnet::negotiate_telnet;
+use telnet::{is_write_stall, negotiate_telnet, stop_waiting_for_stalled_client};
 use terminal::{TerminalType, detect_terminal_type, terminal_size};
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().collect();
+    // env::args() panics on arguments that are not valid UTF-8. No option or
+    // value accepted here contains anything but ASCII, so convert lossily and
+    // let the parser reject such an argument like any other invalid one. A
+    // non-UTF-8 program path only ever appears in messages.
+    let args: Vec<String> = env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
     let mut config = match parse_args(&args) {
         Ok(CliAction::Run(config)) => config,
         Ok(CliAction::Help { program }) => {
-            print_usage(
+            return exit_after_printing(print_usage(
                 &program,
                 io::stdout().is_terminal() && !no_color_requested(),
-            );
-            return ExitCode::SUCCESS;
+            ));
         }
-        Ok(CliAction::Version) => {
-            print_version();
-            return ExitCode::SUCCESS;
-        }
+        Ok(CliAction::Version) => return exit_after_printing(print_version()),
         Err(error) => {
             let program = args.first().map_or("nyancat", String::as_str);
             let _ = writeln!(io::stderr(), "nyancat: {error}");
@@ -61,11 +63,12 @@ fn main() -> ExitCode {
     }
     let telnet_mode = config.telnet;
 
-    let (term, mut terminal_size) = if config.telnet {
+    let (term, mut terminal_size, telnet_input) = if config.telnet {
         let mut stdout = io::stdout().lock();
-        let info = match negotiate_telnet(&mut stdout) {
-            Ok(info) => info,
+        let session = match negotiate_telnet(&mut stdout) {
+            Ok(session) => session,
             Err(error) => {
+                stop_waiting_for_stalled_client(&error);
                 let clean_disconnect = is_clean_disconnect(&error, true);
                 drop(stdout);
                 if clean_disconnect {
@@ -75,9 +78,13 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        (info.term, info.size.unwrap_or_default())
+        (
+            session.info.term,
+            session.info.size.unwrap_or_default(),
+            Some(session.input),
+        )
     } else {
-        (env::var("TERM").ok(), terminal_size())
+        (env::var("TERM").ok(), terminal_size(), None)
     };
 
     let mut terminal_type = detect_terminal_type(term.as_deref(), terminal_size);
@@ -109,7 +116,7 @@ fn main() -> ExitCode {
     let mut benchmark_report = None;
     let mut run_error = None;
 
-    let exit_code = match run(config, state, palette) {
+    let exit_code = match run(config, state, palette, telnet_input) {
         Ok(RunOutcome::Finished {
             clear_screen,
             benchmark,
@@ -119,6 +126,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
+            if telnet_mode {
+                stop_waiting_for_stalled_client(&error);
+            }
             if is_clean_disconnect(&error, telnet_mode) {
                 ExitCode::SUCCESS
             } else {
@@ -140,6 +150,19 @@ fn main() -> ExitCode {
     exit_code
 }
 
+/// Applies the runtime write policy to `--help` and `--version`: a reader that
+/// closed the pipe is a normal ending, any other write failure is reported.
+fn exit_after_printing(result: io::Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if is_clean_disconnect(&error, false) => ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "nyancat: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn no_color_requested() -> bool {
     env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
 }
@@ -147,13 +170,14 @@ fn no_color_requested() -> bool {
 fn is_clean_disconnect(error: &io::Error, telnet_mode: bool) -> bool {
     error.kind() == io::ErrorKind::BrokenPipe
         || telnet_mode
-            && matches!(
-                error.kind(),
-                io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::ConnectionAborted
-                    | io::ErrorKind::NotConnected
-                    | io::ErrorKind::UnexpectedEof
-            )
+            && (is_write_stall(error)
+                || matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::NotConnected
+                        | io::ErrorKind::UnexpectedEof
+                ))
 }
 
 #[cfg(test)]
@@ -174,6 +198,16 @@ mod tests {
 
         assert!(!is_clean_disconnect(&error, false));
         assert!(is_clean_disconnect(&error, true));
+    }
+
+    #[test]
+    fn stalled_write_is_clean_only_in_telnet_mode() {
+        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut] {
+            let error = io::Error::new(kind, "client stopped reading");
+
+            assert!(!is_clean_disconnect(&error, false));
+            assert!(is_clean_disconnect(&error, true));
+        }
     }
 
     #[test]

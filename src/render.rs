@@ -285,6 +285,7 @@ pub(crate) fn run(
     config: Config,
     mut state: RenderState,
     palette: Palette,
+    mut telnet_input: Option<SessionInput>,
 ) -> io::Result<RunOutcome> {
     let mut stdout = io::stdout().lock();
 
@@ -311,7 +312,6 @@ pub(crate) fn run(
     let mut render_loop = RenderLoop::new(config.delay);
     let mut buffer = FrameBuffer::with_capacity(32 * 1024);
     let mut benchmark = config.benchmark.then(BenchmarkTracker::new);
-    let mut telnet_input = config.telnet.then(SessionInput::new);
     let mut telnet_resized = false;
 
     loop {

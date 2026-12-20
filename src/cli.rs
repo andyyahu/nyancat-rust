@@ -1,5 +1,6 @@
 use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH};
 use std::fmt;
+use std::io::{self, Write};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -488,12 +489,10 @@ pub(crate) fn parse_args(args: &[String]) -> Result<CliAction, CliError> {
                 }
             }
         } else if arg.starts_with('-') && arg.len() > 1 {
-            let bytes = arg.as_bytes();
-            let mut pos = 1usize;
-            while pos < bytes.len() {
-                let opt = bytes[pos] as char;
-                pos += 1;
-
+            // Walk the cluster by character, not by byte, so a non-ASCII
+            // option is reported as typed instead of as its first UTF-8 byte.
+            let mut cluster = arg[1..].chars();
+            while let Some(opt) = cluster.next() {
                 let Some(spec) = option_by_short(opt) else {
                     return Err(CliError::UnknownOption {
                         option: format!("-{opt}"),
@@ -502,13 +501,14 @@ pub(crate) fn parse_args(args: &[String]) -> Result<CliAction, CliError> {
 
                 if spec.takes_value() {
                     let option = format!("-{opt}");
-                    let value = if pos < bytes.len() {
-                        String::from_utf8_lossy(&bytes[pos..]).into_owned()
-                    } else {
+                    let attached = cluster.as_str();
+                    let value = if attached.is_empty() {
                         i += 1;
                         args.get(i).cloned().ok_or_else(|| CliError::MissingValue {
                             option: option.clone(),
                         })?
+                    } else {
+                        attached.to_string()
                     };
                     apply_value_option(&mut config, spec, &option, &value)?;
                     break;
@@ -684,12 +684,25 @@ fn usage_text_with_style(program: &str, styled: bool) -> String {
     usage
 }
 
-pub(crate) fn print_usage(program: &str, styled: bool) {
-    print!("{}", usage_text_with_style(program, styled));
+pub(crate) fn print_usage(program: &str, styled: bool) -> io::Result<()> {
+    write_stdout(&usage_text_with_style(program, styled))
 }
 
-pub(crate) fn print_version() {
-    println!("nyancat {}", env!("CARGO_PKG_VERSION"));
+pub(crate) fn print_version() -> io::Result<()> {
+    write_stdout(&version_text())
+}
+
+fn version_text() -> String {
+    format!("nyancat {}\n", env!("CARGO_PKG_VERSION"))
+}
+
+/// `print!` panics when stdout rejects the write, which turns `--help | head`
+/// racing a closed pipe, or a full disk, into exit status 101. Report the
+/// failure to the caller instead so it can apply the normal exit policy.
+fn write_stdout(text: &str) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(text.as_bytes())?;
+    stdout.flush()
 }
 
 #[cfg(test)]
@@ -924,6 +937,14 @@ mod tests {
     }
 
     #[test]
+    fn version_text_is_one_line_with_the_package_version() {
+        assert_eq!(
+            version_text(),
+            concat!("nyancat ", env!("CARGO_PKG_VERSION"), "\n")
+        );
+    }
+
+    #[test]
     fn help_is_returned_without_exiting() {
         let args = vec!["nyancat".to_string(), "--help".to_string()];
 
@@ -1075,6 +1096,32 @@ mod tests {
                 option: "--wat".to_string()
             })
         );
+    }
+
+    #[test]
+    fn non_ascii_short_options_are_reported_as_typed() {
+        for (argument, option) in [("-é", "-é"), ("-n貓", "-貓"), ("-\u{fffd}", "-\u{fffd}")] {
+            let args = vec!["nyancat".to_string(), argument.to_string()];
+
+            assert_eq!(
+                parse_args(&args),
+                Err(CliError::UnknownOption {
+                    option: option.to_string(),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn short_option_values_may_follow_in_the_same_argument() {
+        let args = vec!["nyancat".to_string(), "-nd50".to_string()];
+
+        let CliAction::Run(config) = parse_args(&args).unwrap() else {
+            panic!("expected run action");
+        };
+
+        assert!(!config.show_counter);
+        assert_eq!(config.delay, Duration::from_millis(50));
     }
 
     #[test]

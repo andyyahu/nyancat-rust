@@ -1,9 +1,16 @@
 use crate::sys;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 static CLEAR_SCREEN_ON_EXIT: AtomicBool = AtomicBool::new(true);
 static RESIZE_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// How long an exit signal waits for stdout to take the restore sequence. Long
+/// enough for a busy terminal to drain its backlog (the restore still lands in
+/// `--benchmark` mode), short enough that a reader which has stopped draining
+/// altogether cannot keep SIGTERM/SIGINT/SIGHUP from ending the process.
+const SIGNAL_RESTORE_GRACE: Duration = Duration::from_secs(1);
 
 fn set_clear_screen_on_exit(clear_screen: bool) {
     CLEAR_SCREEN_ON_EXIT.store(clear_screen, Ordering::Relaxed);
@@ -50,9 +57,10 @@ extern "C" fn handle_exit_signal(signal_number: i32) {
     // before handling another exit signal so SIGTERM/SIGINT/SIGHUP keep their
     // original status instead of taking the nested SIGPIPE success path.
     if is_broken_pipe || sys::ignore_signal(sys::Signal::Pipe) {
-        sys::write_stdout_raw(restore_sequence(
-            CLEAR_SCREEN_ON_EXIT.load(Ordering::Relaxed),
-        ));
+        sys::write_stdout_raw(
+            restore_sequence(CLEAR_SCREEN_ON_EXIT.load(Ordering::Relaxed)),
+            sys::PollTimeout::from_duration(SIGNAL_RESTORE_GRACE),
+        );
     }
     if is_broken_pipe {
         sys::exit(0);

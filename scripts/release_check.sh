@@ -19,6 +19,8 @@ frames_err="$work_dir/frames-error.err"
 flag_value_err="$work_dir/flag-value-error.err"
 crop_err="$work_dir/crop-error.err"
 write_err="$work_dir/write-error.err"
+help_write_err="$work_dir/help-write-error.err"
+version_write_err="$work_dir/version-write-error.err"
 telnet_write_err="$work_dir/telnet-write-error.err"
 telnet_input_sink="$work_dir/telnet-invalid-input"
 telnet_input_out="$work_dir/telnet-input-error.out"
@@ -124,6 +126,7 @@ check_contains "$package_list" "scripts/release_check.sh" "package release check
 check_contains "$package_list" "scripts/pty_resize_smoke.py" "package PTY resize smoke"
 check_contains "$package_list" "scripts/update_goldens.sh" "package goldens updater"
 check_contains "$package_list" "tests/telnet_socket.rs" "package telnet socket integration test"
+check_contains "$package_list" "tests/cli_process.rs" "package CLI process integration test"
 check_contains "$package_list" "tests/golden/normal.out" "package normal golden"
 check_contains "$package_list" "tests/golden/telnet.out" "package telnet golden"
 check_contains "$package_list" "tests/golden/truecolor.out" "package truecolor golden"
@@ -300,6 +303,21 @@ if [ -c /dev/full ]; then
         exit 1
     fi
     grep -F "nyancat: " "$write_err" > /dev/null
+
+    # --help and --version follow the same policy instead of panicking.
+    if "$BIN" --help > /dev/full 2> "$help_write_err"; then
+        echo "expected --help write failure to exit non-zero" >&2
+        exit 1
+    fi
+    grep -F "nyancat: " "$help_write_err" > /dev/null
+    check_absent "$help_write_err" "panicked" "panic on --help write failure"
+
+    if "$BIN" --version > /dev/full 2> "$version_write_err"; then
+        echo "expected --version write failure to exit non-zero" >&2
+        exit 1
+    fi
+    grep -F "nyancat: " "$version_write_err" > /dev/null
+    check_absent "$version_write_err" "panicked" "panic on --version write failure"
 
     if "$BIN" --telnet < /dev/null > /dev/full 2> "$telnet_write_err"; then
         echo "expected telnet negotiation write failure to exit non-zero" >&2
