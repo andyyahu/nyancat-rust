@@ -82,7 +82,7 @@ impl RenderState {
 
 pub(crate) enum RunOutcome {
     /// The run ended cleanly: the frame limit was reached, or the telnet
-    /// client disconnected.
+    /// user asked to leave or disconnected.
     Finished {
         clear_screen: bool,
         benchmark: Option<BenchmarkReport>,
@@ -363,7 +363,7 @@ pub(crate) fn run(
                     state.update_terminal_size(size);
                     telnet_resized = true;
                 }
-                Some(SessionEvent::Disconnected) => {
+                Some(SessionEvent::Quit | SessionEvent::Disconnected) => {
                     return Ok(RunOutcome::Finished {
                         clear_screen: config.clear_screen,
                         benchmark: benchmark.map(BenchmarkTracker::finish),
@@ -401,7 +401,11 @@ fn show_intro(out: &mut impl Write, telnet: bool, clear_screen: bool) -> io::Res
         buffer.push_newlines(telnet, 2);
         buffer.push_bytes(b"        This is a telnet server, remember your escape keys!");
         buffer.push_newlines(telnet, 1);
-        buffer.push_bytes(b"                \x1b[1;31m^]quit\x1b[0m to exit");
+        // q and Ctrl-C come first because only they let the server restore
+        // the terminal; after ^]quit the client has already hung up.
+        buffer.push_bytes(
+            b"                \x1b[1;31mq\x1b[0m or \x1b[1;31mCtrl-C\x1b[0m to exit (\x1b[1;31m^]quit\x1b[0m if that fails)",
+        );
         buffer.push_newlines(telnet, 2);
         push_intro_countdown(&mut buffer, telnet, countdown_clock - k);
 

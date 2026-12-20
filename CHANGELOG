@@ -31,6 +31,8 @@ Unreleased (Rust Edition)
         * Telnet window-size updates that arrive together with the handshake are no longer dropped.
         * --help and --version no longer panic when stdout is a closed pipe or a full device.
         * Arguments that are not valid UTF-8 are reported as CLI errors instead of panicking.
+        * Write errors on a dead socket are reported and exit non-zero again instead of ending silently with status 0.
+        * Telnet users can leave with q or Ctrl-C, which restores their terminal; the intro now says so instead of pointing only to ^]quit.
     * DOCUMENTATION:
         * Updated README.md, nyancat.1, release checklist, architecture notes, and benchmark snapshots.
 
