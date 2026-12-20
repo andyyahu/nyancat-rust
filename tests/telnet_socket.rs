@@ -13,9 +13,12 @@ const IAC: u8 = 255;
 const SB: u8 = 250;
 const WILL: u8 = 251;
 const SE: u8 = 240;
+const IP: u8 = 244;
 const TTYPE: u8 = 24;
 const NAWS: u8 = 31;
 const FRAME_PREFIX: &[u8] = b"\x1b[u";
+const ALTERNATE_SCREEN_ENTRY: &[u8] = b"\x1b[?1049h";
+const TERMINAL_RESTORE: &[u8] = b"\x1b[?25h\x1b[0m\x1b[?1049l";
 const TELNET_NEWLINE: &[u8] = b"\r\0\n";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -125,6 +128,30 @@ fn spawn_telnet_child(
         .spawn()?;
 
     Ok(ChildGuard { child })
+}
+
+/// Like `spawn_telnet`, but drawing on the alternate screen with the cursor
+/// hidden, as a deployed session does. The other tests pass `--no-clear`,
+/// which leaves nothing on the client's terminal to restore.
+fn spawn_alternate_screen_telnet() -> io::Result<(ChildGuard, TcpStream)> {
+    let (client, server) = loopback_connection()?;
+    let child_stdin: OwnedFd = server.try_clone()?.into();
+    let child_stdout: OwnedFd = server.into();
+    let child = Command::new(env!("CARGO_BIN_EXE_nyancat"))
+        .args([
+            "--telnet",
+            "--skip-intro",
+            "--delay",
+            "100",
+            "--no-title",
+            "--no-counter",
+        ])
+        .stdin(Stdio::from(child_stdin))
+        .stdout(Stdio::from(child_stdout))
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    Ok((ChildGuard { child }, client))
 }
 
 fn send_sigterm(child: &ChildGuard) -> io::Result<()> {
@@ -417,6 +444,45 @@ fn telnet_session_arms_a_write_timeout_on_its_socket() -> io::Result<()> {
     drain_before(&mut client, &mut output, deadline)?;
     let (status, _) = child.wait_before(deadline)?;
     assert!(status.success(), "telnet child exited with {status}");
+
+    Ok(())
+}
+
+#[test]
+fn quit_keys_end_the_session_and_restore_the_client_terminal() -> io::Result<()> {
+    for (label, key) in [
+        ("q", &b"q"[..]),
+        ("Ctrl-C", &[0x03]),
+        ("IAC IP", &[IAC, IP]),
+    ] {
+        let deadline = Instant::now() + TEST_TIMEOUT;
+        let (mut child, mut client) = spawn_alternate_screen_telnet()?;
+        client.write_all(&initial_handshake())?;
+
+        let mut output = Vec::new();
+        read_until_contains(&mut client, &mut output, ALTERNATE_SCREEN_ENTRY, deadline)?;
+        client.write_all(key)?;
+
+        // The client keeps its side open: the session has to end by itself,
+        // and the last thing it sends has to put the terminal back.
+        drain_before(&mut client, &mut output, deadline)?;
+        let (status, stderr) = child.wait_before(deadline)?;
+
+        assert!(
+            status.success(),
+            "{label}: telnet child exited with {status}: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        assert!(
+            stderr.is_empty(),
+            "{label}: unexpected telnet stderr: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        assert!(
+            output.ends_with(TERMINAL_RESTORE),
+            "{label}: the session did not end with the terminal restore sequence"
+        );
+    }
 
     Ok(())
 }

@@ -31,6 +31,7 @@ const ABANDONED_WRITE_TIMEOUT: Duration = Duration::from_millis(1);
 enum TelnetCommand {
     Se,
     Nop,
+    Ip,
     Sb,
     Will,
     Wont,
@@ -45,6 +46,7 @@ impl TelnetCommand {
         match byte {
             240 => Self::Se,
             241 => Self::Nop,
+            244 => Self::Ip,
             250 => Self::Sb,
             251 => Self::Will,
             252 => Self::Wont,
@@ -59,6 +61,7 @@ impl TelnetCommand {
         match self {
             Self::Se => 240,
             Self::Nop => 241,
+            Self::Ip => 244,
             Self::Sb => 250,
             Self::Will => 251,
             Self::Wont => 252,
@@ -160,6 +163,9 @@ impl ByteSource for TimeoutReader {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SessionEvent {
     Resize(TerminalSize),
+    /// The user asked to leave (`q`, Ctrl-C or a telnet Interrupt Process)
+    /// and the connection is still open.
+    Quit,
     Disconnected,
 }
 
@@ -181,16 +187,24 @@ impl SessionSource for StdinSessionSource {
 }
 
 /// Drains client bytes between frames after negotiation has finished, so a
-/// telnet client's mid-session window resizes (NAWS) reflow the animation and
-/// a closed connection ends the session instead of piling up unread input.
-/// The historical C implementation never reads the connection after
-/// negotiation; this is a fork-specific improvement.
+/// telnet client's mid-session window resizes (NAWS) reflow the animation,
+/// the user can leave from the keyboard, and a closed connection ends the
+/// session instead of piling up unread input. The historical C implementation
+/// never reads the connection after negotiation; this is a fork-specific
+/// improvement.
+///
+/// Leaving from the keyboard matters because it is the only exit this side
+/// can clean up after: the terminal is restored before the connection closes.
+/// When the user ends the connection in their client instead (`^]quit`), the
+/// restore sequence has nowhere to go and their terminal stays as the
+/// animation left it.
 ///
 /// Negotiation parses through the same instance and then hands it to the
 /// render loop, so a command that straddles the end of negotiation is still
-/// framed correctly.
+/// framed correctly and a key pressed during negotiation is not lost.
 pub(crate) struct SessionInput {
     parser: TelnetParser,
+    quit_requested: bool,
 }
 
 /// Upper bound on stdin reads drained per frame, so a flooding client cannot
@@ -201,16 +215,31 @@ impl SessionInput {
     fn new() -> Self {
         Self {
             parser: TelnetParser::new(),
+            quit_requested: false,
         }
+    }
+
+    /// Parses one client byte. A request to leave is remembered here, for
+    /// the next `poll` to report, whichever caller happened to see it.
+    fn push(&mut self, byte: u8) -> Option<TelnetEvent> {
+        // Only plain data counts as a key press. The same byte values inside
+        // a command, an option or a subnegotiation payload (a terminal type
+        // such as "qansi", say) are protocol, not typing.
+        let typed = self.parser.expects_data() && byte != IAC;
+        let event = self.parser.push(byte);
+        if typed && is_quit_key(byte) || event == Some(TelnetEvent::Command(TelnetCommand::Ip)) {
+            self.quit_requested = true;
+        }
+        event
     }
 
     /// Parses a chunk of client bytes and returns the last valid window-size
     /// update it contains, if any. Other telnet traffic is consumed for
-    /// framing but otherwise ignored.
+    /// framing but otherwise ignored, apart from a request to leave.
     fn feed(&mut self, bytes: &[u8]) -> Option<TerminalSize> {
         let mut resized = None;
         for &byte in bytes {
-            if let Some(TelnetEvent::Subnegotiation(payload)) = self.parser.push(byte) {
+            if let Some(TelnetEvent::Subnegotiation(payload)) = self.push(byte) {
                 if let Some(Subnegotiation::WindowSize(size)) = parse_subnegotiation(&payload) {
                     resized = Some(size);
                 }
@@ -221,6 +250,7 @@ impl SessionInput {
 
     /// Non-blocking drain of pending client input. EOF means the client
     /// disconnected cleanly; poll and read failures remain runtime errors.
+    /// A request to leave wins over a window-size update in the same drain.
     pub(crate) fn poll(&mut self) -> io::Result<Option<SessionEvent>> {
         self.poll_with_source(&mut StdinSessionSource)
     }
@@ -233,6 +263,9 @@ impl SessionInput {
         let mut resized = None;
 
         for _ in 0..MAX_READS_PER_POLL {
+            if self.quit_requested {
+                break;
+            }
             match source.readiness()? {
                 sys::PollReadiness::Ready => match source.read(&mut buffer)? {
                     sys::StdinRead::Bytes(count) => {
@@ -247,8 +280,19 @@ impl SessionInput {
             }
         }
 
+        if self.quit_requested {
+            return Ok(Some(SessionEvent::Quit));
+        }
         Ok(resized.map(SessionEvent::Resize))
     }
+}
+
+/// Keys that end a telnet session: `q` as in most full-screen programs, and
+/// Ctrl-C, which a client in character mode sends as a plain ETX byte. (A
+/// client that handles its interrupt key locally sends IAC IP instead.)
+const fn is_quit_key(byte: u8) -> bool {
+    const CTRL_C: u8 = 0x03;
+    matches!(byte, b'q' | b'Q' | CTRL_C)
 }
 
 struct TelnetState {
@@ -424,6 +468,12 @@ impl TelnetParser {
         }
     }
 
+    /// Whether the next byte is plain client data (or the IAC that starts a
+    /// command) rather than part of a command already under way.
+    fn expects_data(&self) -> bool {
+        self.state == TelnetParserState::Data
+    }
+
     fn push(&mut self, byte: u8) -> Option<TelnetEvent> {
         match self.state {
             TelnetParserState::Data => {
@@ -479,6 +529,12 @@ impl TelnetParser {
                     TelnetParserState::Data
                 };
                 Some(TelnetEvent::Command(TelnetCommand::Nop))
+            }
+            // Interrupt Process only means something between commands; inside
+            // a subnegotiation it falls through to the unknown-command arm.
+            TelnetCommand::Ip if !in_subnegotiation => {
+                self.state = TelnetParserState::Data;
+                Some(TelnetEvent::Command(TelnetCommand::Ip))
             }
             TelnetCommand::Will | TelnetCommand::Wont | TelnetCommand::Do | TelnetCommand::Dont => {
                 self.state = TelnetParserState::CommandOption {
@@ -699,7 +755,7 @@ fn negotiate_telnet_with_source(
             break;
         };
 
-        let Some(event) = session_input.parser.push(byte) else {
+        let Some(event) = session_input.push(byte) else {
             continue;
         };
         let step = negotiation.handle_event(event);
@@ -973,6 +1029,27 @@ mod tests {
                 TelnetEvent::Command(TelnetCommand::Nop),
                 TelnetEvent::Subnegotiation(vec![b'a', b'b']),
             ]
+        );
+    }
+
+    #[test]
+    fn parser_emits_interrupt_process_between_commands_only() {
+        assert_eq!(
+            parser_events(&[IAC, command(TelnetCommand::Ip)]),
+            vec![TelnetEvent::Command(TelnetCommand::Ip)]
+        );
+        assert_eq!(
+            parser_events(&[
+                IAC,
+                command(TelnetCommand::Sb),
+                b'a',
+                IAC,
+                command(TelnetCommand::Ip),
+                b'b',
+                IAC,
+                command(TelnetCommand::Se)
+            ]),
+            vec![TelnetEvent::Subnegotiation(vec![b'a', b'b'])]
         );
     }
 
@@ -1470,6 +1547,133 @@ mod tests {
             ]),
             None
         );
+    }
+
+    fn poll_with_input(input: &mut SessionInput, bytes: Vec<u8>) -> Option<SessionEvent> {
+        let mut source = ScriptedSessionSource::new(
+            vec![
+                Ok(sys::PollReadiness::Ready),
+                Ok(sys::PollReadiness::Timeout),
+            ],
+            vec![ScriptedSessionRead::Bytes(bytes)],
+        );
+        input.poll_with_source(&mut source).unwrap()
+    }
+
+    #[test]
+    fn session_poll_reports_quit_keys() {
+        for bytes in [
+            b"q".to_vec(),
+            b"Q".to_vec(),
+            vec![0x03],
+            vec![IAC, command(TelnetCommand::Ip)],
+            b"other keys first, then q".to_vec(),
+        ] {
+            assert_eq!(
+                poll_with_input(&mut SessionInput::new(), bytes.clone()),
+                Some(SessionEvent::Quit),
+                "{bytes:?} did not end the session"
+            );
+        }
+    }
+
+    #[test]
+    fn session_poll_ignores_keys_that_do_not_quit() {
+        for bytes in [
+            b"hello\r\n".to_vec(),
+            b"\x1b[A".to_vec(),
+            vec![0x04],
+            vec![IAC, IAC],
+            vec![IAC, command(TelnetCommand::Nop)],
+            // Abort Output and Are You There are not requests to leave.
+            vec![IAC, 245],
+            vec![IAC, 246],
+        ] {
+            assert_eq!(
+                poll_with_input(&mut SessionInput::new(), bytes.clone()),
+                None,
+                "{bytes:?} ended the session"
+            );
+        }
+    }
+
+    #[test]
+    fn quit_byte_values_inside_telnet_commands_are_not_key_presses() {
+        let mut input = SessionInput::new();
+
+        // A terminal type that happens to contain the letter.
+        let mut ttype = vec![
+            IAC,
+            command(TelnetCommand::Sb),
+            option(TelnetOption::TTYPE),
+            0,
+        ];
+        ttype.extend_from_slice(b"qansi");
+        ttype.extend_from_slice(&[IAC, command(TelnetCommand::Se)]);
+        assert_eq!(poll_with_input(&mut input, ttype), None);
+
+        // Option numbers 113 ('q') and 3 (the Ctrl-C byte, and SGA).
+        assert_eq!(
+            poll_with_input(&mut input, vec![IAC, command(TelnetCommand::Will), b'q']),
+            None
+        );
+        assert_eq!(
+            poll_with_input(
+                &mut input,
+                option_command(TelnetCommand::Do, TelnetOption::SGA).to_vec()
+            ),
+            None
+        );
+
+        // A window 113 columns wide and 3 rows high is a resize, nothing more.
+        assert_eq!(
+            poll_with_input(&mut input, naws(u16::from(b'q'), 3)),
+            Some(SessionEvent::Resize(TerminalSize::new(u16::from(b'q'), 3)))
+        );
+    }
+
+    #[test]
+    fn quit_wins_over_a_resize_and_stops_the_drain() {
+        let mut bytes = naws(100, 40);
+        bytes.push(b'q');
+        let mut source = ScriptedSessionSource::new(
+            vec![Ok(sys::PollReadiness::Ready), Ok(sys::PollReadiness::Ready)],
+            vec![
+                ScriptedSessionRead::Bytes(bytes),
+                ScriptedSessionRead::Bytes(naws(50, 20)),
+            ],
+        );
+        let mut input = SessionInput::new();
+
+        assert_eq!(
+            input.poll_with_source(&mut source).unwrap(),
+            Some(SessionEvent::Quit)
+        );
+        assert_eq!(source.read_calls, 1);
+    }
+
+    #[test]
+    fn quit_key_seen_during_negotiation_ends_the_session_at_its_first_poll() {
+        // Once ahead of the handshake, where the negotiation loop parses it,
+        // and once behind it, where it is handed over as read-ahead.
+        let mut typed_early = b"q".to_vec();
+        typed_early.extend(scripted_handshake(80, 24));
+        let mut typed_late = scripted_handshake(80, 24);
+        typed_late.push(b'q');
+
+        for script in [typed_early, typed_late] {
+            let mut input = ScriptedByteSource::new(script);
+            let mut output = Vec::new();
+            let mut session = negotiate_telnet_with_source(&mut output, &mut input).unwrap();
+            let mut idle = ScriptedSessionSource::new(Vec::new(), Vec::new());
+
+            assert_eq!(session.info.size, Some(TerminalSize::new(80, 24)));
+            assert_eq!(
+                session.input.poll_with_source(&mut idle).unwrap(),
+                Some(SessionEvent::Quit)
+            );
+            assert_eq!(idle.read_calls, 0);
+        }
     }
 
     struct Rng(u64);

@@ -94,6 +94,11 @@ The included systemd socket unit listens on TCP port 23 on all interfaces by def
 and telnet traffic is unencrypted. Before enabling it, bind
 .B ListenStream
 to a trusted interface, such as 127.0.0.1:23, or restrict TCP port 23 with a firewall.
+.PP
+A connected user leaves with
+.B q
+or Ctrl\-C, after which the server restores their terminal and closes the connection.
+Closing the connection from the telnet client instead leaves that terminal on the alternate screen with the cursor hidden.
 .SH HOMEPAGE
 .PP
 .B Homepage:
