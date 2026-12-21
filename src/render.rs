@@ -1,11 +1,12 @@
 mod benchmark;
 mod frame_buffer;
 mod palette;
+mod picture;
 mod render_loop;
 #[cfg(test)]
 mod screen;
 
-use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH, FrameSymbol, frame_count, frame_row};
+use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH, FrameSymbol, frame_count};
 use crate::cli::{AxisCrop, AxisRange, Config};
 use crate::runtime::take_resize_pending;
 use crate::telnet::{SessionEvent, SessionInput};
@@ -14,16 +15,13 @@ pub(crate) use benchmark::BenchmarkReport;
 use benchmark::BenchmarkTracker;
 use frame_buffer::FrameBuffer;
 pub(crate) use palette::Palette;
+use picture::for_each_run;
 use render_loop::RenderLoop;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::thread;
 use std::time::Duration;
-
-// Vertical band (frame rows 24..=42) where the off-screen rainbow tail is drawn.
-const RAINBOW_BAND_TOP: i32 = 23;
-const RAINBOW_BAND_BOTTOM: i32 = 43;
 
 pub(crate) struct RenderState {
     terminal_size: TerminalSize,
@@ -93,6 +91,47 @@ pub(crate) enum RunOutcome {
     },
 }
 
+/// Turns runs of cells into bytes, naming a colour only when it changes.
+struct Painter<'a> {
+    palette: &'a Palette,
+    color: Option<FrameSymbol>,
+}
+
+impl<'a> Painter<'a> {
+    fn new(palette: &'a Palette) -> Self {
+        Self {
+            palette,
+            color: None,
+        }
+    }
+
+    #[inline]
+    fn paint(&mut self, out: &mut FrameBuffer, symbol: FrameSymbol, count: usize) {
+        let color = self.palette.color(symbol);
+        // ASCII palettes have a glyph per symbol. The others have one block,
+        // which takes on the colour set before it.
+        let Some(block) = self.palette.output else {
+            out.push_repeated(color, count);
+            return;
+        };
+        if self.color != Some(symbol) {
+            out.push_bytes(color);
+            self.color = Some(symbol);
+        }
+        out.push_repeated(block, count);
+    }
+
+    /// Fills to the line end with the row's current background. An odd terminal
+    /// width leaves a one-column gap (cells are two chars wide), which the
+    /// counter's \x1b[J would otherwise fill on the last row only, leaving a
+    /// one-cell protrusion at the bottom-right corner.
+    fn finish_row(&self, out: &mut FrameBuffer) {
+        if self.palette.output.is_some() {
+            out.push_bytes(b"\x1b[K");
+        }
+    }
+}
+
 struct Renderer<'a> {
     config: &'a Config,
     palette: &'a Palette,
@@ -110,143 +149,21 @@ impl<'a> Renderer<'a> {
         frame_index: usize,
         elapsed_seconds: u64,
     ) {
-        match self.palette.output {
-            Some(output) => self.render_block_frame(out, state, frame_index, output),
-            None => self.render_ascii_frame(out, state, frame_index),
+        let mut painter = Painter::new(self.palette);
+        for y in state.min_row..state.max_row {
+            for_each_run(
+                frame_index,
+                y,
+                state.min_col..state.max_col,
+                |symbol, count| {
+                    painter.paint(out, symbol, count);
+                },
+            );
+            painter.finish_row(out);
+            out.push_newlines(self.config.telnet, 1);
         }
 
         self.render_counter(out, state, elapsed_seconds);
-    }
-
-    fn render_block_frame(
-        &self,
-        out: &mut FrameBuffer,
-        state: &RenderState,
-        frame_index: usize,
-        output: &'static [u8],
-    ) {
-        let mut last: Option<FrameSymbol> = None;
-        let mut run = 0usize;
-
-        for y in state.min_row..state.max_row {
-            // Row-invariant work hoisted out of the per-cell path: whether this
-            // row is in the rainbow band, and its in-frame byte slice (one frame
-            // lookup + bounds check per row instead of per cell).
-            let in_band = y > RAINBOW_BAND_TOP && y < RAINBOW_BAND_BOTTOM;
-            let row = Self::row_for(frame_index, y);
-
-            for x in state.min_col..state.max_col {
-                let color = Self::cell_color(frame_index, in_band, row, y, x);
-                if last != Some(color) {
-                    // Flush the finished run of identical cells in one fill, then
-                    // emit the new color's escape once (cells coalesce into runs,
-                    // so the per-cell output becomes a per-run memset).
-                    out.push_repeated(output, run);
-                    run = 0;
-                    let escape = self.palette.color(color);
-                    if !escape.is_empty() {
-                        out.push_bytes(escape);
-                    }
-                    last = Some(color);
-                }
-                run += 1;
-            }
-            out.push_repeated(output, run);
-            run = 0;
-            // Fill to the line end with the row's current background. An odd
-            // terminal width leaves a one-column gap (cells are two chars wide),
-            // which the counter's \x1b[J would otherwise fill on the last row
-            // only, leaving a one-cell protrusion at the bottom-right corner.
-            out.push_bytes(b"\x1b[K");
-            out.push_newlines(self.config.telnet, 1);
-        }
-    }
-
-    fn render_ascii_frame(&self, out: &mut FrameBuffer, state: &RenderState, frame_index: usize) {
-        for y in state.min_row..state.max_row {
-            let in_band = y > RAINBOW_BAND_TOP && y < RAINBOW_BAND_BOTTOM;
-            let row = Self::row_for(frame_index, y);
-
-            for x in state.min_col..state.max_col {
-                let color = Self::cell_color(frame_index, in_band, row, y, x);
-                out.push_bytes(self.palette.color(color));
-            }
-            out.push_newlines(self.config.telnet, 1);
-        }
-    }
-
-    /// The in-frame byte row for `y`, or `None` when `y` falls outside the frame.
-    #[inline]
-    fn row_for(frame_index: usize, y: i32) -> Option<&'static [u8]> {
-        if (0..FRAME_HEIGHT as i32).contains(&y) {
-            Some(frame_row(frame_index, y as usize))
-        } else {
-            None
-        }
-    }
-
-    #[inline]
-    fn cell_color(
-        frame_index: usize,
-        in_band: bool,
-        row: Option<&[u8]>,
-        y: i32,
-        x: i32,
-    ) -> FrameSymbol {
-        if x < 0 {
-            if in_band {
-                Self::rainbow(frame_index, y, x)
-            } else {
-                FrameSymbol::BACKGROUND
-            }
-        } else if let Some(row) = row {
-            // x >= FRAME_WIDTH falls off the slice and reads as background.
-            row.get(x as usize)
-                .map_or(FrameSymbol::BACKGROUND, |&byte| {
-                    FrameSymbol::from_byte(byte)
-                })
-        } else {
-            FrameSymbol::BACKGROUND
-        }
-    }
-
-    // Off-screen rainbow tail: a two-phase square wave that flips every couple of
-    // frames. Cold path (only x < 0 in the band), so kept out of the hot loop.
-    fn rainbow(frame_index: usize, y: i32, x: i32) -> FrameSymbol {
-        const RAINBOW: &[FrameSymbol] = &[
-            FrameSymbol::BACKGROUND,
-            FrameSymbol::BACKGROUND,
-            FrameSymbol::RED,
-            FrameSymbol::RED,
-            FrameSymbol::ORANGE,
-            FrameSymbol::ORANGE,
-            FrameSymbol::ORANGE,
-            FrameSymbol::YELLOW,
-            FrameSymbol::YELLOW,
-            FrameSymbol::YELLOW,
-            FrameSymbol::GREEN,
-            FrameSymbol::GREEN,
-            FrameSymbol::GREEN,
-            FrameSymbol::BLUE,
-            FrameSymbol::BLUE,
-            FrameSymbol::INDIGO,
-            FrameSymbol::INDIGO,
-            FrameSymbol::INDIGO,
-            FrameSymbol::BACKGROUND,
-            FrameSymbol::BACKGROUND,
-        ];
-        const STRIPE_PERIOD: i32 = 16;
-        const STRIPE_HALF: i32 = 8;
-
-        let mut mod_x = ((-x + 2) % STRIPE_PERIOD) / STRIPE_HALF;
-        if (frame_index / 2) % 2 == 1 {
-            mod_x = 1 - mod_x;
-        }
-        let index = (mod_x + y - RAINBOW_BAND_TOP) as usize;
-        RAINBOW
-            .get(index)
-            .copied()
-            .unwrap_or(FrameSymbol::BACKGROUND)
     }
 
     fn render_counter(&self, out: &mut FrameBuffer, state: &RenderState, elapsed_seconds: u64) {
