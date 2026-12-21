@@ -5,7 +5,7 @@ mod render_loop;
 #[cfg(test)]
 mod screen;
 
-use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH, FrameSymbol, frame_row};
+use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH, FrameSymbol, frame_count, frame_row};
 use crate::cli::{AxisCrop, AxisRange, Config};
 use crate::runtime::take_resize_pending;
 use crate::telnet::{SessionEvent, SessionInput};
@@ -17,7 +17,7 @@ pub(crate) use palette::Palette;
 use render_loop::RenderLoop;
 use std::io::{self, Write};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 // Vertical band (frame rows 24..=42) where the off-screen rainbow tail is drawn.
 const RAINBOW_BAND_TOP: i32 = 23;
@@ -317,8 +317,6 @@ pub(crate) fn run(
     let mut telnet_resized = false;
 
     loop {
-        let frame_start = Instant::now();
-
         let resized = if config.telnet {
             std::mem::take(&mut telnet_resized)
         } else if take_resize_pending() {
@@ -340,7 +338,7 @@ pub(crate) fn run(
         renderer.render_frame(
             &mut buffer,
             &state,
-            render_loop.frame_index(),
+            (render_loop.tick() % frame_count() as u64) as usize,
             render_loop.elapsed_seconds(),
         );
         stdout.write_all(buffer.as_bytes())?;
@@ -349,15 +347,16 @@ pub(crate) fn run(
             benchmark.record_frame(buffer.as_bytes().len());
         }
 
-        if render_loop.finish_frame(frame_start, config.frame_limit) {
+        if render_loop.finish_frame(config.frame_limit) {
             return Ok(RunOutcome::Finished {
                 clear_screen: config.clear_screen,
                 benchmark: benchmark.map(BenchmarkTracker::finish),
             });
         }
 
-        // After the frame is out, drain any client input that arrived during
-        // it. Placed after the frame-limit check so finite runs (smoke tests,
+        render_loop.wait_for_next_tick();
+
+        // Drain any client input that arrived during the frame. Placed after the frame-limit check so finite runs (smoke tests,
         // goldens) never depend on stdin state.
         if let Some(input) = &mut telnet_input {
             match input.poll()? {
@@ -436,7 +435,6 @@ fn push_intro_countdown(out: &mut FrameBuffer, telnet: bool, count: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::animation::frame_count;
     use crate::terminal::TerminalType;
     use screen::Screen;
     use std::fmt::Write as _;
