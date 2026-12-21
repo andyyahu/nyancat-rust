@@ -127,6 +127,7 @@ check_contains "$package_list" "scripts/pty_resize_smoke.py" "package PTY resize
 check_contains "$package_list" "scripts/update_goldens.sh" "package goldens updater"
 check_contains "$package_list" "tests/telnet_socket.rs" "package telnet socket integration test"
 check_contains "$package_list" "tests/cli_process.rs" "package CLI process integration test"
+check_contains "$package_list" "tests/animation_baseline.txt" "package animation baseline"
 check_contains "$package_list" "tests/golden/normal.out" "package normal golden"
 check_contains "$package_list" "tests/golden/telnet.out" "package telnet golden"
 check_contains "$package_list" "tests/golden/truecolor.out" "package truecolor golden"
