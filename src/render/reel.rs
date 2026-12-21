@@ -276,6 +276,23 @@ mod tests {
     }
 
     #[test]
+    fn an_update_reaches_a_standard_terminal_in_one_read() {
+        // Linux hands a terminal emulator at most this much of a PTY at a
+        // time, and whatever needs a second read can show up half drawn.
+        const PTY_READ: usize = 4095;
+        let config = config(&[]);
+
+        for &terminal_type in PALETTES {
+            let palette = Palette::new(terminal_type);
+            let mut session = Session::new(&config, &palette, TerminalSize::new(80, 24));
+            session.draw(0);
+            for tick in 1..=2 * frame_count() as u64 {
+                assert!(session.draw(tick).len() <= PTY_READ, "{terminal_type:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_complete_frame_follows_a_resize_and_a_missed_loop() {
         const COMPLETE: &[u8] = b"\x1b[H\x1b[48;5;";
         let config = config(&[]);
