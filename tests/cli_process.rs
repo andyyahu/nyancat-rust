@@ -6,6 +6,8 @@ use std::io::{self, Read};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::net::UnixDatagram;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Output, Stdio};
@@ -64,6 +66,41 @@ fn a_reader_that_closes_the_pipe_mid_animation_is_a_clean_exit() -> io::Result<(
         output.stderr.is_empty(),
         "a closed pipe wrote to stderr: {stderr}"
     );
+
+    Ok(())
+}
+
+/// A datagram socket keeps every `write` apart, so the reader can count them.
+/// (Linux only: other systems limit a datagram to less than a frame.)
+#[cfg(target_os = "linux")]
+#[test]
+fn every_frame_reaches_the_terminal_in_one_write() -> io::Result<()> {
+    const FRAMES: usize = 5;
+
+    let (writer, reader) = UnixDatagram::pair()?;
+    reader.set_read_timeout(Some(TIMEOUT))?;
+    let mut child = nyancat()
+        .args(["--frames", "5", "--delay", "10"])
+        .env("TERM", "xterm-256color")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(OwnedFd::from(writer)))
+        .stderr(Stdio::null())
+        .spawn()?;
+
+    let mut buffer = vec![0; 64 * 1024];
+    let mut writes = Vec::new();
+    // The restore sequence is the last thing a session sends.
+    while !writes
+        .last()
+        .is_some_and(|last: &Vec<u8>| last.ends_with(b"\x1b[?1049l"))
+    {
+        let length = reader.recv(&mut buffer)?;
+        writes.push(buffer[..length].to_vec());
+    }
+    child.wait()?;
+
+    // One write each to enter and to leave the screen, the rest are frames.
+    assert_eq!(writes.len(), 1 + FRAMES + 1);
 
     Ok(())
 }

@@ -15,7 +15,9 @@ use benchmark::BenchmarkTracker;
 use frame_buffer::FrameBuffer;
 pub(crate) use palette::Palette;
 use render_loop::RenderLoop;
+use std::fs::File;
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::thread;
 use std::time::Duration;
 
@@ -283,28 +285,38 @@ fn decimal_digits(mut value: u64) -> i32 {
     digits
 }
 
+/// Stdout without std's line buffer, which would split every frame at its last
+/// newline and send the rest in a second write.
+fn unbuffered_stdout() -> io::Result<File> {
+    let mut stdout = io::stdout();
+    stdout.flush()?;
+    Ok(File::from(stdout.as_fd().try_clone_to_owned()?))
+}
+
 pub(crate) fn run(
     config: Config,
     mut state: RenderState,
     palette: Palette,
     mut telnet_input: Option<SessionInput>,
 ) -> io::Result<RunOutcome> {
-    let mut stdout = io::stdout().lock();
+    let mut stdout = unbuffered_stdout()?;
+    let mut buffer = FrameBuffer::with_capacity(32 * 1024);
 
     if config.set_title {
-        stdout.write_all(b"\x1bkNyanyanyanyanyanyanya...\x1b\\")?;
-        stdout.write_all(b"\x1b]1;Nyanyanyanyanyanyanya...\x07")?;
-        stdout.write_all(b"\x1b]2;Nyanyanyanyanyanyanya...\x07")?;
+        buffer.push_bytes(b"\x1bkNyanyanyanyanyanyanya...\x1b\\");
+        buffer.push_bytes(b"\x1b]1;Nyanyanyanyanyanyanya...\x07");
+        buffer.push_bytes(b"\x1b]2;Nyanyanyanyanyanyanya...\x07");
     }
 
     if config.clear_screen {
         // Enter the alternate screen buffer so the animation runs on its own
         // screen and the terminal's prior contents/scrollback are restored on
         // exit (see runtime::restore_sequence).
-        stdout.write_all(b"\x1b[?1049h\x1b[H\x1b[2J\x1b[?25l")?;
+        buffer.push_bytes(b"\x1b[?1049h\x1b[H\x1b[2J\x1b[?25l");
     } else {
-        stdout.write_all(b"\x1b[s")?;
+        buffer.push_bytes(b"\x1b[s");
     }
+    stdout.write_all(buffer.as_bytes())?;
 
     if config.show_intro {
         show_intro(&mut stdout, config.telnet, config.clear_screen)?;
@@ -312,7 +324,6 @@ pub(crate) fn run(
 
     let renderer = Renderer::new(&config, &palette);
     let mut render_loop = RenderLoop::new(config.delay);
-    let mut buffer = FrameBuffer::with_capacity(32 * 1024);
     let mut benchmark = config.benchmark.then(BenchmarkTracker::new);
     let mut telnet_resized = false;
 
@@ -342,7 +353,6 @@ pub(crate) fn run(
             render_loop.elapsed_seconds(),
         );
         stdout.write_all(buffer.as_bytes())?;
-        stdout.flush()?;
         if let Some(benchmark) = &mut benchmark {
             benchmark.record_frame(buffer.as_bytes().len());
         }
@@ -411,7 +421,6 @@ fn show_intro(out: &mut impl Write, telnet: bool, clear_screen: bool) -> io::Res
         push_intro_countdown(&mut buffer, telnet, countdown_clock - k);
 
         out.write_all(buffer.as_bytes())?;
-        out.flush()?;
         thread::sleep(Duration::from_millis(400));
         if clear_screen {
             out.write_all(b"\x1b[H")?;
