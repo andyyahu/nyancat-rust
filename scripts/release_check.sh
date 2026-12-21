@@ -6,13 +6,14 @@ TMP=${TMPDIR:-/tmp}
 GOLDEN_DIR=${GOLDEN_DIR:-tests/golden}
 
 work_dir=$(mktemp -d "$TMP/nyancat-rust-release-check.XXXXXX")
-normal_out="$work_dir/normal.out"
-clear_out="$work_dir/clear.out"
+golden_out="$work_dir/golden"
+default_out="$golden_out/default.out"
+normal_out="$golden_out/normal.out"
+telnet_out="$golden_out/telnet.out"
+truecolor_out="$golden_out/truecolor.out"
+crop_out="$golden_out/crop.out"
+benchmark_out="$golden_out/benchmark.out"
 signal_out="$work_dir/signal.out"
-telnet_out="$work_dir/telnet.out"
-truecolor_out="$work_dir/truecolor.out"
-crop_out="$work_dir/crop.out"
-benchmark_out="$work_dir/benchmark.out"
 benchmark_err="$work_dir/benchmark.err"
 cli_err="$work_dir/cli-error.err"
 frames_err="$work_dir/frames-error.err"
@@ -50,13 +51,16 @@ trap cleanup EXIT HUP INT TERM
 check_golden() {
     file=$1
     golden=$2
-    label=$3
     if [ ! -f "$golden" ]; then
-        echo "missing golden $golden for $label; regenerate with scripts/update_goldens.sh" >&2
+        echo "missing golden $golden; regenerate with scripts/update_goldens.sh" >&2
+        exit 1
+    fi
+    if [ ! -f "$file" ]; then
+        echo "no command in scripts/golden_outputs.sh produces $golden" >&2
         exit 1
     fi
     if ! cmp -s "$golden" "$file"; then
-        echo "golden mismatch for $label:" >&2
+        echo "golden mismatch:" >&2
         cmp "$golden" "$file" >&2 || true
         echo "if this output change is intentional, regenerate with scripts/update_goldens.sh and review the git diff" >&2
         exit 1
@@ -112,6 +116,7 @@ sh -n scripts/benchmark_matrix.sh
 sh -n scripts/benchmark_callgrind.sh
 sh -n scripts/release_archive.sh
 sh -n scripts/update_goldens.sh
+sh -n scripts/golden_outputs.sh
 PYTHONPYCACHEPREFIX="$work_dir/pycache" python3 -m py_compile scripts/pty_resize_smoke.py
 
 echo "== cargo package list =="
@@ -125,14 +130,13 @@ check_contains "$package_list" "scripts/release_archive.sh" "package release arc
 check_contains "$package_list" "scripts/release_check.sh" "package release check"
 check_contains "$package_list" "scripts/pty_resize_smoke.py" "package PTY resize smoke"
 check_contains "$package_list" "scripts/update_goldens.sh" "package goldens updater"
+check_contains "$package_list" "scripts/golden_outputs.sh" "package golden commands"
 check_contains "$package_list" "tests/telnet_socket.rs" "package telnet socket integration test"
 check_contains "$package_list" "tests/cli_process.rs" "package CLI process integration test"
 check_contains "$package_list" "tests/animation_baseline.txt" "package animation baseline"
-check_contains "$package_list" "tests/golden/normal.out" "package normal golden"
-check_contains "$package_list" "tests/golden/telnet.out" "package telnet golden"
-check_contains "$package_list" "tests/golden/truecolor.out" "package truecolor golden"
-check_contains "$package_list" "tests/golden/crop.out" "package crop golden"
-check_contains "$package_list" "tests/golden/benchmark.out" "package benchmark golden"
+for golden in "$GOLDEN_DIR"/*.out; do
+    check_contains "$package_list" "$golden" "package golden"
+done
 check_contains "$package_list" "nyancat.1" "package manpage"
 check_contains "$package_list" "systemd/nyancat.socket" "package systemd socket"
 check_absent "$package_list" ".codex" "codex state file"
@@ -159,19 +163,14 @@ check_contains "$archive_list" "/LICENSE" "archive license"
 check_absent "$archive_list" ".staging" "archive staging directory"
 
 echo "== smoke tests =="
-env NO_COLOR= TERM=xterm-256color "$BIN" --frames 1 --no-title --no-clear --no-counter > "$normal_out"
-env NO_COLOR= TERM=xterm-256color "$BIN" --frames 1 --no-title --no-counter > "$clear_out"
-"$BIN" --telnet --skip-intro --frames 1 --no-title --no-clear --no-counter > "$telnet_out"
-env NO_COLOR= TERM=xterm-256color "$BIN" --truecolor --frames 1 --no-title --no-clear --no-counter > "$truecolor_out"
-env NO_COLOR= TERM=xterm-256color "$BIN" --frames 1 --width 40 --height 24 --no-title --no-clear --no-counter > "$crop_out"
-env NO_COLOR= TERM=xterm-256color "$BIN" --benchmark --frames 3 --no-title --no-clear --no-counter > "$benchmark_out" 2> "$benchmark_err"
-"$BIN" --help > "$help_out"
+scripts/golden_outputs.sh "$BIN" "$golden_out"
+for file in "$golden_out"/*.out "$GOLDEN_DIR"/*.out; do
+    name=${file##*/}
+    check_golden "$golden_out/$name" "$GOLDEN_DIR/$name"
+done
 
-check_golden "$normal_out" "$GOLDEN_DIR/normal.out" "normal output"
-check_golden "$telnet_out" "$GOLDEN_DIR/telnet.out" "telnet output"
-check_golden "$truecolor_out" "$GOLDEN_DIR/truecolor.out" "truecolor output"
-check_golden "$crop_out" "$GOLDEN_DIR/crop.out" "crop output"
-check_golden "$benchmark_out" "$GOLDEN_DIR/benchmark.out" "benchmark output"
+env NO_COLOR= TERM=xterm-256color "$BIN" --benchmark --frames 3 --no-title --no-clear --no-counter > /dev/null 2> "$benchmark_err"
+"$BIN" --help > "$help_out"
 
 esc=$(printf '\033')
 telnet_iac_wont_echo=$(printf '\377\374\001')
@@ -181,8 +180,8 @@ check_contains "$normal_out" "${esc}[48;5;196m" "xterm rainbow red"
 check_absent "$normal_out" "${esc}[48;2;" "truecolor escape sequence"
 check_absent "$normal_out" "You have nyaned for" "counter text"
 
-check_contains "$clear_out" "${esc}[?1049h${esc}[H${esc}[2J${esc}[?25l" "alternate-screen entry"
-check_contains "$clear_out" "${esc}[?25h${esc}[0m${esc}[?1049l" "alternate-screen restore"
+check_contains "$default_out" "${esc}[?1049h${esc}[H${esc}[2J${esc}[?25l" "alternate-screen entry"
+check_contains "$default_out" "${esc}[?25h${esc}[0m${esc}[?1049l" "alternate-screen restore"
 
 env NO_COLOR= TERM=xterm-256color "$BIN" --no-title --no-counter > "$signal_out" &
 signal_pid=$!
