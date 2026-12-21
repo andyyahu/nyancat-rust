@@ -59,6 +59,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
+          rustup target add "$(scripts/release_target.sh)"
 
       - name: Run release check
         run: scripts/release_check.sh
@@ -100,8 +101,9 @@ jobs:
 
       - name: Build and exercise PTY resize handling
         run: |
-          cargo build --release --locked
-          python3 scripts/pty_resize_smoke.py target/release/nyancat
+          target=$(scripts/release_target.sh)
+          cargo build --release --locked --target "$target"
+          python3 scripts/pty_resize_smoke.py "target/$target/release/nyancat"
 
       - name: Build release archive
         id: archive

@@ -2,6 +2,8 @@ mod benchmark;
 mod frame_buffer;
 mod palette;
 mod render_loop;
+#[cfg(test)]
+mod screen;
 
 use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH, FrameSymbol, frame_row};
 use crate::cli::{AxisCrop, AxisRange, Config};
@@ -434,7 +436,11 @@ fn push_intro_countdown(out: &mut FrameBuffer, telnet: bool, count: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::animation::frame_count;
     use crate::terminal::TerminalType;
+    use screen::Screen;
+    use std::fmt::Write as _;
+    use std::{env, fs};
 
     fn bytes_contain(bytes: &[u8], needle: &[u8]) -> bool {
         bytes.windows(needle.len()).any(|window| window == needle)
@@ -463,6 +469,83 @@ mod tests {
             TerminalSize::new(80, 24),
             elapsed_seconds,
         )
+    }
+
+    /// Describes the animation itself: every frame in every palette as a
+    /// viewer sees it, plus the default pace. The size leaves room around the
+    /// 64-cell frame on all four sides, so the rainbow tail that continues
+    /// past its left edge is part of the picture.
+    fn describe_animation() -> String {
+        const SIZE: (u16, u16) = (200, 70);
+        const PALETTES: &[TerminalType] = &[
+            TerminalType::Xterm256,
+            TerminalType::Ansi16,
+            TerminalType::Linux,
+            TerminalType::Fallback,
+            TerminalType::Vtnt,
+            TerminalType::Vt220,
+            TerminalType::Vt100Ascii,
+            TerminalType::TrueColor,
+        ];
+
+        let config = Config {
+            show_counter: false,
+            ..Config::default()
+        };
+        let state = RenderState::new(&config, TerminalSize::new(SIZE.0, SIZE.1));
+        let mut description = format!(
+            "default delay {} ms\nscreen {}x{}\n",
+            config.delay.as_millis(),
+            SIZE.0,
+            SIZE.1
+        );
+
+        for &terminal_type in PALETTES {
+            let palette = Palette::new(terminal_type);
+            let renderer = Renderer::new(&config, &palette);
+            let frames: Vec<Vec<u8>> = (0..frame_count())
+                .map(|frame_index| {
+                    let mut out = FrameBuffer::with_capacity(32 * 1024);
+                    out.push_frame_prefix(true);
+                    renderer.render_frame(&mut out, &state, frame_index, 0);
+                    out.into_bytes()
+                })
+                .collect();
+
+            // The frames share one screen, as they do in a terminal.
+            let mut screen = Screen::new(SIZE.0.into(), SIZE.1.into());
+            for (frame_index, frame) in frames.iter().enumerate() {
+                screen.draw(frame);
+                writeln!(
+                    description,
+                    "{terminal_type:?} frame {frame_index} {:016x}",
+                    screen.digest()
+                )
+                .unwrap();
+            }
+        }
+
+        description
+    }
+
+    #[test]
+    fn animation_matches_the_committed_baseline() {
+        let actual = describe_animation();
+        if let Some(path) = env::var_os("NYANCAT_WRITE_ANIMATION_BASELINE") {
+            fs::write(path, actual).unwrap();
+            return;
+        }
+
+        let baseline = include_str!("../tests/animation_baseline.txt");
+        let first_change = baseline
+            .lines()
+            .zip(actual.lines())
+            .find(|(before, now)| before != now);
+        assert!(
+            actual == baseline,
+            "the animation no longer matches tests/animation_baseline.txt, first at {first_change:?}.\n\
+             If the change is deliberate, run scripts/update_goldens.sh and commit the new baseline."
+        );
     }
 
     #[test]

@@ -189,9 +189,7 @@ impl SessionSource for StdinSessionSource {
 /// Drains client bytes between frames after negotiation has finished, so a
 /// telnet client's mid-session window resizes (NAWS) reflow the animation,
 /// the user can leave from the keyboard, and a closed connection ends the
-/// session instead of piling up unread input. The historical C implementation
-/// never reads the connection after negotiation; this is a fork-specific
-/// improvement.
+/// session instead of piling up unread input.
 ///
 /// Leaving from the keyboard matters because it is the only exit this side
 /// can clean up after: the terminal is restored before the connection closes.

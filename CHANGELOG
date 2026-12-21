@@ -33,8 +33,11 @@ Unreleased (Rust Edition)
         * Arguments that are not valid UTF-8 are reported as CLI errors instead of panicking.
         * Write errors on a dead socket are reported and exit non-zero again instead of ending silently with status 0.
         * Telnet users can leave with q or Ctrl-C, which restores their terminal; the intro now says so instead of pointing only to ^]quit.
+        * Linux release archives contain a static binary that needs no particular libc version.
+        * Building for a platform whose signal and ioctl numbers are unknown now fails instead of producing a binary that cannot see the terminal size (Linux on PowerPC, SPARC and MIPS).
     * DOCUMENTATION:
-        * Updated README.md, nyancat.1, release checklist, architecture notes, and benchmark snapshots.
+        * Updated README.md, nyancat.1, release checklist, and architecture notes.
+        * Wrote down what the program is meant to be, and dropped the C version as a reference for behavior.
 
 ---
 Historical records for the original C implementation (v1.0 - v1.5.2)

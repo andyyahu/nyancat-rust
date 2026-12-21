@@ -580,7 +580,7 @@ fn apply_flag(
     Ok(None)
 }
 
-/// Fork-specific safety bounds on the geometric crop options. The limits are
+/// Safety bounds on the geometric crop options. The limits are
 /// far larger than any real terminal, so they do not affect normal use, but
 /// they stop extreme values from overflowing crop arithmetic or forcing
 /// multi-billion-iteration render loops.
@@ -732,7 +732,7 @@ mod tests {
     fn width_height_and_crop_offsets_are_bounded() {
         let mut config = Config::default();
 
-        // Sizes must be positive and within the fork-specific safety cap.
+        // Sizes must be positive and within the safety cap.
         assert_eq!(
             apply_value_option(&mut config, value_spec('W'), "-W", "0"),
             Err(CliError::ValueOutOfRange {

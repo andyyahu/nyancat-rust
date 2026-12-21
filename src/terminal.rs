@@ -108,12 +108,9 @@ pub(crate) fn detect_terminal_type(term: Option<&str>, size: TerminalSize) -> Te
     } else if term.starts_with("truecolor") {
         TerminalType::TrueColor
     } else if term.contains("256color") {
-        // Fork-specific divergence from the historical C detection chain: any
-        // terminal advertising 256-color support (e.g. screen-256color,
-        // tmux-256color) uses the 256-color palette instead of the upstream
-        // 16-color fallback. Placed last so it only upgrades terminals the
-        // historical chain leaves unclassified; rxvt-256color and friends are
-        // still matched by their explicit branches above.
+        // Any other terminal that advertises 256-color support, such as
+        // screen-256color or tmux-256color. Placed last so that it never
+        // overrides an explicit branch above.
         TerminalType::Xterm256
     } else {
         TerminalType::Ansi16
@@ -150,7 +147,7 @@ mod tests {
 
     #[test]
     fn terminals_advertising_256color_use_the_256_color_palette() {
-        // Fork-specific upgrade: screen/tmux and other *-256color terminals.
+        // screen, tmux and other *-256color terminals without a branch of their own.
         assert_eq!(
             detect_terminal_type(Some("screen-256color"), TerminalSize::new(80, 24)),
             TerminalType::Xterm256

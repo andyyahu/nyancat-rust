@@ -1,21 +1,71 @@
 #![cfg(unix)]
 
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, Read};
 #[cfg(target_os = "linux")]
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Output, Stdio};
-#[cfg(target_os = "linux")]
+use std::process::{Child, Command, Output, Stdio};
 use std::thread;
-#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
 
 fn nyancat() -> Command {
     Command::new(env!("CARGO_BIN_EXE_nyancat"))
+}
+
+/// Collects a child that is expected to end by itself, or kills it and fails.
+fn wait_for_exit(mut child: Child) -> io::Result<Output> {
+    let deadline = Instant::now() + TIMEOUT;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            child.kill()?;
+            child.wait()?;
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "nyancat kept running after its reader went away",
+            ));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    child.wait_with_output()
+}
+
+/// `nyancat | head`: the reader takes the start of a running animation and
+/// closes the pipe. That is a normal way to stop, not an error.
+#[test]
+fn a_reader_that_closes_the_pipe_mid_animation_is_a_clean_exit() -> io::Result<()> {
+    let mut child = nyancat()
+        .env("TERM", "xterm-256color")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let mut reader = child.stdout.take().expect("stdout is piped");
+    let read = reader.read_exact(&mut [0; 64]);
+    drop(reader);
+
+    let output = wait_for_exit(child)?;
+    read?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a closed pipe ended nyancat with {}: {stderr}",
+        output.status
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "a closed pipe wrote to stderr: {stderr}"
+    );
+
+    Ok(())
 }
 
 /// Runs nyancat with stdout connected to a socket whose peer is already gone,
@@ -118,8 +168,6 @@ fn non_utf8_program_name_does_not_prevent_startup() -> io::Result<()> {
 /// expected to answer the first write with `EPIPE`, the existing clean path.
 #[cfg(target_os = "linux")]
 fn run_until_reader_resets(telnet_mode: bool) -> io::Result<Output> {
-    const TIMEOUT: Duration = Duration::from_secs(10);
-
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let reader = TcpStream::connect(listener.local_addr()?)?;
     let (writer, _) = listener.accept()?;
@@ -133,7 +181,7 @@ fn run_until_reader_resets(telnet_mode: bool) -> io::Result<Output> {
     } else {
         command.env("TERM", "xterm-256color").stdin(Stdio::null());
     }
-    let mut child = command
+    let child = command
         .stdout(Stdio::from(OwnedFd::from(writer)))
         .stderr(Stdio::piped())
         .spawn()?;
@@ -142,21 +190,10 @@ fn run_until_reader_resets(telnet_mode: bool) -> io::Result<Output> {
     let peeked = reader.peek(&mut [0; 1]);
     drop(reader);
 
-    let deadline = Instant::now() + TIMEOUT;
-    while child.try_wait()?.is_none() {
-        if Instant::now() >= deadline {
-            child.kill()?;
-            child.wait()?;
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "nyancat kept running after its reader reset the connection",
-            ));
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
+    let output = wait_for_exit(child)?;
     peeked?;
 
-    child.wait_with_output()
+    Ok(output)
 }
 
 #[cfg(target_os = "linux")]

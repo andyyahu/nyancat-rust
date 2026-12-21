@@ -29,6 +29,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
+          rustup target add "$(scripts/release_target.sh)"
 
       - name: Run release check
         run: scripts/release_check.sh
@@ -82,8 +83,6 @@ jobs:
       # claim that ubuntu-only CI cannot.
       - name: Smoke against goldens
         run: |
-          out="${TMPDIR:-/tmp}/nyancat-macos-smoke"
-          env TERM=xterm-256color target/release/nyancat --frames 1 --no-title --no-clear --no-counter > "$out-normal.out"
-          cmp tests/golden/normal.out "$out-normal.out"
-          env TERM=xterm-256color target/release/nyancat --truecolor --frames 1 --no-title --no-clear --no-counter > "$out-truecolor.out"
-          cmp tests/golden/truecolor.out "$out-truecolor.out"
+          out=$(mktemp -d)
+          scripts/golden_outputs.sh target/release/nyancat "$out"
+          diff -rq tests/golden "$out"
