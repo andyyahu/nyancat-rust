@@ -31,6 +31,15 @@ impl FrameBuffer {
         self.bytes.extend_from_slice(bytes);
     }
 
+    /// Appends the first `len` bytes of `padded` at the cost of copying an array
+    /// of a size known in advance.
+    #[inline]
+    pub(super) fn push_padded<const N: usize>(&mut self, (padded, len): (&[u8; N], usize)) {
+        let end = self.bytes.len() + len;
+        self.bytes.extend_from_slice(padded);
+        self.bytes.truncate(end);
+    }
+
     /// Appends `pattern` repeated `count` times. A run of identical cells thus
     /// costs one fill instead of one `extend_from_slice` (memcpy) per cell. The
     /// two-column blocks are a byte pair, which collapses to a single memset.
@@ -120,6 +129,17 @@ mod tests {
                 "pattern {pattern:?} x{count}"
             );
         }
+    }
+
+    #[test]
+    fn push_padded_leaves_the_padding_out() {
+        let mut buffer = FrameBuffer::with_capacity(0);
+
+        buffer.push_padded((b"ab\0\0", 2));
+        buffer.push_padded((b"\0\0\0\0", 0));
+        buffer.push_padded((b"cdef", 4));
+
+        assert_eq!(buffer.as_bytes(), b"abcdef");
     }
 
     #[test]

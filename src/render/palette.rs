@@ -1,13 +1,46 @@
 use crate::animation::FrameSymbol;
 use crate::terminal::TerminalType;
 
-const EMPTY: &[u8] = b"";
 const TEXT_BLOCKS: &[u8] = b"  ";
 const CP437_BLOCKS: &[u8] = &[0xdb, 0xdb];
 const UTF8_BLOCKS: &[u8] = &[0xe2, 0x96, 0x88, 0xe2, 0x96, 0x88];
 
+/// The bytes that draw one symbol: a colour sequence, or the glyph itself in
+/// ASCII palettes. They sit in an array of a fixed size because copying all of
+/// it takes a few moves, whereas copying only the used part takes a `memcpy`
+/// call, and a frame has about two hundred of these.
+#[derive(Clone, Copy)]
+pub(super) struct Sequence {
+    padded: [u8; Self::CAPACITY],
+    len: u8,
+}
+
+impl Sequence {
+    /// Holds the longest entry, a 24-bit colour in 19 bytes.
+    const CAPACITY: usize = 23;
+
+    fn new(bytes: &[u8]) -> Self {
+        let mut padded = [0; Self::CAPACITY];
+        padded[..bytes.len()].copy_from_slice(bytes);
+        Self {
+            padded,
+            len: bytes.len() as u8,
+        }
+    }
+
+    pub(super) fn as_bytes(&self) -> &[u8] {
+        &self.padded[..self.len.into()]
+    }
+
+    #[inline]
+    pub(super) fn padded(&self) -> (&[u8; Self::CAPACITY], usize) {
+        (&self.padded, self.len.into())
+    }
+}
+
 pub(crate) struct Palette {
-    colors: [&'static [u8]; 256],
+    sequences: [Sequence; 256],
+    /// The block that shows a colour, or `None` in ASCII palettes.
     pub(super) output: Option<&'static [u8]>,
     /// Terminal columns per animation cell.
     pub(super) cell_width: usize,
@@ -158,7 +191,7 @@ impl Palette {
         };
 
         let mut palette = Self {
-            colors: [EMPTY; 256],
+            sequences: [Sequence::new(b""); 256],
             output,
             cell_width: match terminal_type {
                 TerminalType::Vt100Ascii => 1,
@@ -174,12 +207,12 @@ impl Palette {
     }
 
     fn set(&mut self, entry: PaletteEntry) {
-        self.colors[entry.symbol.as_byte() as usize] = entry.value;
+        self.sequences[entry.symbol.as_byte() as usize] = Sequence::new(entry.value);
     }
 
     #[inline]
-    pub(super) fn color(&self, symbol: FrameSymbol) -> &'static [u8] {
-        self.colors[symbol.as_byte() as usize]
+    pub(super) fn sequence(&self, symbol: FrameSymbol) -> &Sequence {
+        &self.sequences[symbol.as_byte() as usize]
     }
 }
 
@@ -191,8 +224,8 @@ mod tests {
     fn palette_uses_terminal_specific_entries() {
         let palette = Palette::new(TerminalType::Vt100Ascii);
 
-        assert_eq!(palette.color(FrameSymbol::BACKGROUND), b".");
-        assert_eq!(palette.color(FrameSymbol::BODY_EDGE), b"#");
+        assert_eq!(palette.sequence(FrameSymbol::BACKGROUND).as_bytes(), b".");
+        assert_eq!(palette.sequence(FrameSymbol::BODY_EDGE).as_bytes(), b"#");
         assert_eq!(palette.output, None);
     }
 
@@ -202,8 +235,8 @@ mod tests {
         let vtnt = Palette::new(TerminalType::Vtnt);
 
         assert_eq!(
-            fallback.color(FrameSymbol::BACKGROUND),
-            vtnt.color(FrameSymbol::BACKGROUND)
+            fallback.sequence(FrameSymbol::BACKGROUND).as_bytes(),
+            vtnt.sequence(FrameSymbol::BACKGROUND).as_bytes()
         );
         assert_eq!(fallback.output, Some(UTF8_BLOCKS));
         assert_eq!(vtnt.output, Some(CP437_BLOCKS));
@@ -213,6 +246,6 @@ mod tests {
     fn unknown_palette_symbols_are_empty() {
         let palette = Palette::new(TerminalType::TrueColor);
 
-        assert_eq!(palette.colors[b'?' as usize], EMPTY);
+        assert_eq!(palette.sequences[b'?' as usize].as_bytes(), b"");
     }
 }

@@ -109,15 +109,15 @@ impl<'a> Painter<'a> {
 
     #[inline]
     fn paint(&mut self, out: &mut FrameBuffer, symbol: FrameSymbol, count: usize) {
-        let color = self.palette.color(symbol);
+        let sequence = self.palette.sequence(symbol);
         // ASCII palettes have a glyph per symbol. The others have one block,
         // which takes on the colour set before it.
         let Some(block) = self.palette.output else {
-            out.push_repeated(color, count);
+            out.push_repeated(sequence.as_bytes(), count);
             return;
         };
         if self.color != Some(symbol) {
-            out.push_bytes(color);
+            out.push_padded(sequence.padded());
             self.color = Some(symbol);
         }
         out.push_repeated(block, count);
