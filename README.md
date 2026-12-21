@@ -9,13 +9,13 @@
 
 ## ✨ Features
 
-- **High-performance animation** - Written in Rust for speed and efficiency
+- **Fast, steady, smooth and small** - Performance is a design goal of its own, tracked in [instructions per frame](ARCHITECTURE.md#performance)
 - **Terminal rendering** - Works in any ANSI-compatible terminal
 - **TrueColor support** - Optional 24-bit high-definition rendering mode
 - **Benchmark mode** - Zero-delay rendering for performance testing
 - **Telnet mode** - Share Nyancat over the network through socket activation or inetd; the animation reflows live when the client window resizes
-- **Unix-focused** - CI-verified on Linux and macOS, with BSD-family FFI support
-- **Minimal dependencies** - No external crates required
+- **Linux first** - Linux is the supported platform. CI also builds and tests on macOS; the code has entries for the BSDs, but nobody has run it there. A platform it does not know refuses to compile instead of misbehaving
+- **Zero dependencies** - No external crates, and the Linux release is a static binary that needs nothing from your system
 
 ## 🚀 Quick Start
 
@@ -64,7 +64,7 @@ The supplied service expects the executable at `/usr/bin/nyancat`; adjust
 
 ### From a release artifact
 
-Download the archive matching your platform and architecture from [GitHub Releases](https://github.com/andyyahu/nyancat-rust/releases). Archives are named `nyancat-vX.Y.Z-<rust-host>.tar.gz`; the executable is under `bin/nyancat` and the man page under `share/man/man1/nyancat.1`. Verify the download against the release's `SHA256SUMS` file before installing it.
+Download the archive matching your platform and architecture from [GitHub Releases](https://github.com/andyyahu/nyancat-rust/releases). Archives are named `nyancat-vX.Y.Z-<target>.tar.gz`; the executable is under `bin/nyancat` and the man page under `share/man/man1/nyancat.1`. Verify the download against the release's `SHA256SUMS` file before installing it.
 
 ### From source
 
@@ -92,15 +92,9 @@ scripts/benchmark_matrix.sh 100000 5
 
 The matrix script rebuilds the default release binary before measuring; set `NYANCAT_BIN` only when comparing a specific existing executable.
 
-Example report format:
+The report is one line that starts with `benchmark:` and gives `frames`, `elapsed_s`, `fps`, `bytes`, `avg_frame_bytes`, `max_frame_bytes` and `throughput_mib_s` as `key=value` pairs. The values depend on hardware, terminal mode, build profile, and output destination. Redirect stdout to `/dev/null` when measuring rendering throughput instead of terminal drawing speed.
 
-```text
-benchmark: frames=100000 elapsed_s=0.123456 fps=810005.18 bytes=400200000 avg_frame_bytes=4002.00 max_frame_bytes=4002 throughput_mib_s=3091.33
-```
-
-Reported values depend on hardware, terminal mode, build profile, and output destination. Redirect stdout to `/dev/null` when measuring rendering throughput instead of terminal drawing speed.
-
-See the benchmark section in [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md#benchmarking) for recent local snapshots.
+To compare two versions, count instructions instead: `scripts/benchmark_callgrind.sh 1000`. [`ARCHITECTURE.md`](ARCHITECTURE.md#performance) explains why and keeps the record.
 
 ## 💻 Usage
 
@@ -150,7 +144,11 @@ nyancat -T
 ### Prerequisites
 
 - Rust 1.85+ (2024 edition)
-- Python 3 (standard library only, for the release/PTY verification gate)
+- For the release gate: Python 3 (standard library only), `readelf`, and on Linux the musl target the release is built for:
+
+```bash
+rustup target add "$(scripts/release_target.sh)"
+```
 
 ### Build
 
@@ -178,14 +176,14 @@ scripts/release_archive.sh
 - `src/runtime.rs` - Exit and signal handling
 - `src/sys.rs` - Unix FFI bindings
 - `scripts/` - Release verification, PTY smoke, and benchmark helpers
-- `tests/` - Loopback telnet and process-level CLI integration tests, and byte-exact golden fixtures
+- `tests/` - Loopback telnet and process-level CLI integration tests, byte-exact golden outputs, and the animation baseline
 - `systemd/` - Systemd service files for telnet server integration
 
 ### Engineering docs
 
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) documents module boundaries, data flow, runtime policy, and extension guidelines.
-- [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md) defines the verification baseline and benchmark snapshot record for release candidates.
-- [`ROADMAP.md`](ROADMAP.md) tracks engineering priorities and completed rustification milestones.
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) says what this program is meant to be, and documents design goals, module boundaries, performance and test policy.
+- [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md) lists what a person still has to do for a release.
+- [`ROADMAP.md`](ROADMAP.md) tracks engineering priorities, including where the code does not meet its goals yet.
 
 ## Credits
 

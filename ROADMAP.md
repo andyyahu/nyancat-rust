@@ -1,19 +1,19 @@
 # Roadmap
 
-這份文件記錄 rustification 進入主線後的後續方向，也保留已完成階段的摘要。新的工程工作以這份 roadmap、`ARCHITECTURE.md` 和 `RELEASE_CHECKLIST.md` 為準。
+這份文件記錄後續方向，也保留已完成階段的摘要。這個專案應該是什麼、用什麼標準判斷對錯，寫在 `ARCHITECTURE.md`；這裡只說接下來往哪裡走。
 
 ## Current State
 
 - `master` 是目前主線，已包含 rustified core。
-- `legacy/split-main` 保留 `3544fa8`，作為純拆分後、rustification 前的 baseline。
-- `refactor/split-main` 和 `refactor/rustify-core` 是歷史開發分支，可等穩定發行後再決定是否刪除。
-- Rustification 階段已取得階段性勝利；後續重心轉向發行品質、可驗證效能、以及更精緻的模組邊界。
+- Rust 版還沒有發行過，第一個 `v*` tag 會是第一次。
+- 重心在讓程式碼追上 `ARCHITECTURE.md` 裡的目標，再發行。
 
 ## Documentation Map
 
 - `README.md`：使用者入口、基本建置、執行、telnet、benchmark 方法。
-- `ARCHITECTURE.md`：目前模組邊界、資料流、runtime policy、performance policy、extension guidelines。
-- `RELEASE_CHECKLIST.md`：merge / release candidate 前的硬性驗證流程，以及 benchmark snapshot 紀錄。
+- `ARCHITECTURE.md`：這個程式是什麼、三條判準、設計目標、模組邊界、效能（作法和紀錄都只在這裡）、測試為什麼長這樣。
+- `scripts/release_check.sh`：硬性驗證。它檢查什麼，以腳本本身為準。
+- `RELEASE_CHECKLIST.md`：發行時只能由人做的事。
 - `ROADMAP.md`：後續工程方向與優先順序。
 
 ## Completed Rustification
@@ -35,6 +35,26 @@
 - app-level error enum 只有在 runtime / telnet / CLI 錯誤語意真的需要跨模組統一時才做。
 - 更大幅的 render / telnet / sys 重構必須先用 release gate 和 benchmark 保護行為。
 
+## Gaps To The Goals
+
+`ARCHITECTURE.md` 裡標了 *(target)* 的地方，和三條判準下還沒做到的地方。做完一項就從這裡刪掉，並拿掉那邊的標記。
+
+貓和時間：
+
+- 每一拍都重算整張圖、整張送出，計時那行也每拍都送。目標是圖只算一次，只送變動的部分。
+- 慢了不會跳格，延遲會累積。目標是由時鐘決定該播哪張。
+- 一格分成兩次 `write` 送出。
+
+終端機：
+
+- telnet session 還會進 alternate screen，所以對方用 `^]quit` 斷線後，畫面不會還原。
+- 進入和離開終端機的動作分散在 `main.rs`、`render.rs` 和 `runtime.rs`，本機和 telnet 也各走一條路。目標是由同一個 session 負責借和還。
+- `Ctrl-Z` 和 `Ctrl-\` 離開時不還原終端機；視窗標題改了之後沒有還。
+
+小而省：
+
+- 靜態的 Linux 發行檔畫一格要花 glibc 版四倍的時間，原因記在 `ARCHITECTURE.md`。
+
 ## Near-Term Plan
 
 ### 1. Release Hardening
@@ -42,24 +62,22 @@
 目標是讓專案從「可用」變成「可以放心發行」。
 
 - 保持 `scripts/release_check.sh` 作為 release gate。
-- 讓 release checklist 覆蓋 clean checkout、tagging、artifact、manpage、systemd files。
+- 能由腳本判斷的都放進 gate，`RELEASE_CHECKLIST.md` 只留需要人判斷的。
 - 維護 GitHub Actions CI，讓 stable Rust 跑 release check，MSRV job 跑 Rust 1.85.0 test / release build。
-- 發行前用 `scripts/benchmark_matrix.sh` 更新 `RELEASE_CHECKLIST.md` 的 benchmark snapshot。
 
 完成標準：
 
 - clean working tree 可以一鍵跑完 `scripts/release_check.sh`。
 - release tag 前的人工步驟都能在 `RELEASE_CHECKLIST.md` 找到。
-- benchmark 宣稱都能回溯到 `RELEASE_CHECKLIST.md` 的環境與 commit。
+- 效能的說法都能回溯到 `ARCHITECTURE.md` 紀錄裡的 commit。
 
 ### 2. Output Regression Coverage
 
-目前 smoke test 已用 committed golden files 做 exact output comparison，並保留關鍵輸出 marker。golden comparison 提供 deterministic output regression guard；局部 marker 則讓錯誤訊息能指出主要語意差異。
+輸出分兩層固定：`tests/animation_baseline.txt` 固定畫面（全部 12 張圖、全部調色盤、預設節奏），`tests/golden/` 固定完整輸出的位元組，包含預設模式和 systemd unit 實際執行的指令。基準是這個專案自己的資料，不是上游；局部 marker 則讓錯誤訊息能指出主要語意差異。
 
 - 保留 golden smoke，因為它便宜且能抓到完整輸出漂移；golden 檔案本身包含 terminal output 的空白與控制碼，更新時必須 review diff。
 - 維護 release smoke 的關鍵 marker 檢查，覆蓋 xterm / truecolor / telnet newline / no-counter 行為。
 - 保留真實 controlling PTY 的 SIGWINCH reflow smoke，以及以 ephemeral loopback TCP 驗證 NAWS resize / orderly disconnect 的 integration tests。
-- 若未來 golden fixture 太脆弱，再補更細的 semantic output verifier。
 
 完成標準：
 
@@ -73,28 +91,21 @@
 - 優先消滅 internal sentinel：用 `Option`、`NonZero*`、newtype、enum 表達狀態，而不是讓 `0`、`-1`、裸整數跨模組傳遞語意。
 - 將 public CLI 相容需求限制在 CLI 邊界內；進入 render/runtime/telnet 後應該是已驗證、型別化的設定。
 - 持續收斂 protocol/raw byte 邊界，保留未知 telnet option 的 pass-through 能力。
-- telnet parser 已有 in-tree 對抗測試（`parser_survives_adversarial_input`，零依賴 PRNG + 針對性種子，跑在 `cargo test` gate 內，斷言不 panic / sb buffer 有界 / 解析具決定性 / 協商必定終止）。更深的覆蓋（nightly `cargo-fuzz` libFuzzer target）列為未來延伸，需 nightly toolchain，不進預設 gate。
-- 強化 Unix FFI 邊界：優先補上 EINTR/error handling 與更清楚的 safe wrapper；若可攜性收益明確，再評估 `libc` / `sigaction` / `signal-hook`。
+- telnet parser 已有 in-tree 對抗測試（`parser_survives_adversarial_input`，零依賴 PRNG + 針對性種子，跑在 `cargo test` gate 內，斷言不 panic / sb buffer 有界 / 解析具決定性 / 協商必定終止）。要更深的覆蓋就在這裡加，不用 `cargo-fuzz`，它需要外部 crate。
+- 強化 Unix FFI 邊界：優先補上 EINTR/error handling 與更清楚的 safe wrapper。需要 `sigaction` 之類的呼叫時自己宣告，不引入 crate。
 - 將 render hot path 的改動建立在 benchmark 上；型別化不得引入 per-cell allocation、dynamic dispatch、或高頻 format work。
 
 完成標準：
 
 - 重要 invariants 由型別或建構函式保證，而不是只靠註解或呼叫端紀律。
-- legacy compatibility 只留在 parsing/adaptation 層，核心模組不直接依賴 legacy sentinel。
-- 每個 safety/refactor commit 都能通過 release gate；效能相關 commit 需重跑 benchmark matrix。
+- CLI 的相容性只留在 parsing/adaptation 層，核心模組不直接依賴 sentinel。
+- 每個 safety/refactor commit 都能通過 release gate。
 
 ### 4. Performance Discipline
 
-效能優化要建立在可重跑 benchmark 和明確瓶頸上。
+快、穩、順、省是設計目標。怎麼量、什麼時候量、量到多少，都在 `ARCHITECTURE.md` 的 Performance 一節，這裡不重複。
 
 - 先 profile，再改 hot path。
-- 效能驗證以 `scripts/benchmark_callgrind.sh` 的確定性指令數為準（callgrind 計數 frequency-independent，免疫變頻 / 排程雜訊）。`scripts/benchmark_matrix.sh` 的 wall-clock FPS 只當輔助：本機是 asusctl + scx_LAVD 筆電，throughput 可跨 run 漂移約 2x，單次 wall-clock 對小改動不可信。
-- 優先觀察 frame buffer reuse、palette lookup、newline conversion、counter formatting、stdout write pattern。
-- 避免為了抽象引入 per-cell allocation、dynamic dispatch、或高頻 format work。
-
-完成標準：
-
-- 每個 performance commit 都能附上「變更前 / 變更後」的 callgrind 指令數對照。
 - 若效能沒有明顯改善，保留可讀性收益時才接受。
 
 ### 5. Module Elegance
@@ -116,7 +127,7 @@
 
 這部分會把終端玩具推向正式軟體發行品質。
 
-- `v*` tag 會觸發 `.github/workflows/release.yml`：workflow 先驗證 tag 等於 `v${Cargo.toml version}`，Linux 與 macOS 平行建 archive；兩者都成功後才產生 `SHA256SUMS`、重建未完成的 draft 並發布 immutable GitHub Release。已發布版本不允許 workflow 覆寫 live assets。目前產出 Linux 與 macOS host-target artifact，更多 target（其他 arch / BSD）是後續 build matrix 延伸。
+- `v*` tag 會觸發 `.github/workflows/release.yml`：workflow 先驗證 tag 等於 `v${Cargo.toml version}`，Linux 與 macOS 平行建 archive；兩者都成功後才產生 `SHA256SUMS`、重建未完成的 draft 並發布 immutable GitHub Release。已發布版本不允許 workflow 覆寫 live assets。目前產出 Linux（靜態連結 musl）與 macOS artifact。其他架構和 BSD 等有人需要再說：不先鋪路，也不把路堵死。
 - crates.io 發佈仍是「刻意延遲」的決策，`Cargo.toml` 以 `publish = false` 防止誤發。若未來要發布，需先確認 crate 名稱所有權與 token，再以明確 commit 解除此保護。
 - 將 package manifest 檢查納入 release gate，避免發行檔案清單或 metadata 在最後一刻才出問題。
 - 確認 manpage、systemd service、README 安裝步驟一致。
@@ -125,11 +136,11 @@
 完成標準：
 
 - 新使用者能從 clean checkout 按 README 建置並跑起來。
-- 發行者能照 `RELEASE_CHECKLIST.md` 完成 tag / artifact / benchmark / changelog。
+- 發行者能照 `RELEASE_CHECKLIST.md` 完成發行。
 
 ## Decision Rules
 
-- 先用 `RELEASE_CHECKLIST.md` 保護行為，再做結構或效能變更。
+- 先用 `scripts/release_check.sh` 保護行為，再做結構或效能變更。
 - 沒有 benchmark 就不宣稱效能進步。
 - 沒有輸出驗證就不做大幅 render refactor。
 - 新文件要放進 `Documentation Map`，避免散落成無人維護的筆記。
