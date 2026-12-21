@@ -9,6 +9,8 @@ const UTF8_BLOCKS: &[u8] = &[0xe2, 0x96, 0x88, 0xe2, 0x96, 0x88];
 pub(crate) struct Palette {
     colors: [&'static [u8]; 256],
     pub(super) output: Option<&'static [u8]>,
+    /// Terminal columns per animation cell.
+    pub(super) cell_width: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -155,13 +157,13 @@ impl Palette {
             TerminalType::TrueColor => (TRUE_COLOR_PALETTE, Some(TEXT_BLOCKS)),
         };
 
-        Self::from_entries(entries, output)
-    }
-
-    fn from_entries(entries: &'static [PaletteEntry], output: Option<&'static [u8]>) -> Self {
         let mut palette = Self {
             colors: [EMPTY; 256],
             output,
+            cell_width: match terminal_type {
+                TerminalType::Vt100Ascii => 1,
+                _ => 2,
+            },
         };
 
         for &entry in entries {

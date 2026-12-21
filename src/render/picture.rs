@@ -64,6 +64,64 @@ pub(super) fn for_each_run(
     draw_span(FrameSymbol::BACKGROUND, start.max(COLUMNS.end), end);
 }
 
+/// The symbol of a single cell.
+#[inline]
+pub(super) fn symbol_at(frame_index: usize, y: i32, x: i32) -> FrameSymbol {
+    if !ROWS.contains(&y) || x >= COLUMNS.end {
+        FrameSymbol::BACKGROUND
+    } else if x >= COLUMNS.start {
+        FrameSymbol::from_byte(frame_row(frame_index, y as usize)[x as usize])
+    } else if TAIL_ROWS.contains(&y) {
+        tail_symbol(frame_index, y, x)
+    } else {
+        FrameSymbol::BACKGROUND
+    }
+}
+
+/// Calls `draw` for each run of cells in `columns` of row `y` that take on the
+/// same new symbol between two frames, with the column it starts at, the
+/// symbol and the number of cells.
+#[inline]
+pub(super) fn for_each_change(
+    from: usize,
+    to: usize,
+    y: i32,
+    columns: Range<i32>,
+    mut draw: impl FnMut(i32, FrameSymbol, usize),
+) {
+    let mut run: Option<(i32, FrameSymbol)> = None;
+    let mut finish = |run: Option<(i32, FrameSymbol)>, end: i32| {
+        if let Some((start, symbol)) = run {
+            draw(start, symbol, (end - start) as usize);
+        }
+    };
+
+    let columns = moving_columns(y, columns);
+    let end = columns.end;
+    for x in columns {
+        let symbol = symbol_at(to, y, x);
+        let change = (symbol != symbol_at(from, y, x)).then_some(symbol);
+        if run.map(|(_, symbol)| symbol) != change {
+            finish(run, x);
+            run = change.map(|symbol| (x, symbol));
+        }
+    }
+    finish(run, end);
+}
+
+/// The part of `columns` in row `y` where frames can differ at all.
+fn moving_columns(y: i32, columns: Range<i32>) -> Range<i32> {
+    if !ROWS.contains(&y) {
+        return columns.start..columns.start;
+    }
+    let start = if TAIL_ROWS.contains(&y) {
+        columns.start
+    } else {
+        columns.start.max(COLUMNS.start)
+    };
+    start..columns.end.min(COLUMNS.end)
+}
+
 /// The step of the tail that column `x` (left of the frame) belongs to,
 /// counted from the frame outwards.
 const fn tail_step(x: i32) -> i32 {
@@ -118,18 +176,40 @@ mod tests {
     }
 
     #[test]
-    fn a_crop_shows_the_same_cells_as_the_whole_row() {
+    fn runs_crops_and_single_cells_agree() {
         const WIDE: Range<i32> = -40..90;
 
         for frame_index in 0..frame_count() {
             for y in -2..66 {
                 let whole = cells(frame_index, y, WIDE);
-                assert_eq!(whole.len(), WIDE.len());
+                let single: Vec<_> = WIDE.map(|x| symbol_at(frame_index, y, x)).collect();
+                assert_eq!(whole, single);
 
                 for columns in [-33..-7, -20..0, -3..5, 0..64, 10..11, 60..70, 64..90, 5..5] {
                     let crop =
                         (columns.start - WIDE.start) as usize..(columns.end - WIDE.start) as usize;
                     assert_eq!(cells(frame_index, y, columns), whole[crop]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn applying_the_changes_turns_one_frame_into_the_other() {
+        const COLUMNS: Range<i32> = -40..90;
+
+        for from in 0..frame_count() {
+            for to in 0..frame_count() {
+                for y in -2..66 {
+                    let mut row = cells(from, y, COLUMNS);
+                    for_each_change(from, to, y, COLUMNS, |start, symbol, count| {
+                        let start = (start - COLUMNS.start) as usize;
+                        for cell in &mut row[start..start + count] {
+                            assert_ne!(*cell, symbol, "an unchanged cell was drawn");
+                            *cell = symbol;
+                        }
+                    });
+                    assert_eq!(row, cells(to, y, COLUMNS));
                 }
             }
         }
