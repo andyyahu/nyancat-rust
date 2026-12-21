@@ -6,15 +6,15 @@ This document records what this program is meant to be, which module owns what, 
 
 Twelve pictures in a loop, shown on time, on a terminal that is borrowed and handed back as it was. The points marked *(target)* describe where the program is going, not what it does today; `ROADMAP.md` lists them.
 
-- **The cat** is always the same twelve pictures. They do not change while it runs, so working them out once is enough *(target)*, and only what differs from one picture to the next needs to travel *(target)*.
-- **The clock** decides which picture shows. A program that has fallen behind jumps to the right picture instead of playing the ones it missed, so delays never add up *(target)*.
+- **The cat** is always the same twelve pictures. They do not change while it runs, so working out once what differs from each to the next is enough, and only that needs to travel.
+- **The clock** decides which picture shows. A program that has fallen behind jumps to the right picture instead of playing the ones it missed, so delays never add up.
 - **The terminal** is borrowed, and only what can be returned may be borrowed. A local and a telnet session are the same thing; they differ only in how the size and the wish to leave arrive *(target)*.
 
 Three things the original does stay, because they are right and not because they are original:
 
 - **A disturbed picture heals by itself.** When other output lands on the screen, the animation is whole again within one loop, without anyone asking for it.
 - **A telnet session stays out of the alternate screen** *(target)*. A client that hangs up can no longer be sent anything, so that screen is something the server cannot be sure to return.
-- **"You have nyaned for ... seconds!"** is not one of the twelve pictures, but it is part of the joke. It only needs to travel when the number changes *(target)*.
+- **"You have nyaned for ... seconds!"** is not one of the twelve pictures, but it is part of the joke. It only travels when the number changes.
 
 ## Yardstick
 
@@ -47,12 +47,14 @@ Upstream is where the cat came from. It is not a reference for behavior here. A 
 | `cli.rs` | `Config`, crop option types, CLI actions, CLI errors, and option parsing. |
 | `terminal.rs` | Positive terminal size type, terminal size detection adapter, and terminal type classification. |
 | `telnet.rs` | Telnet parser, negotiation state, byte-source abstraction, negotiated terminal metadata, mid-session input draining (`SessionInput`), and the write stall timeout policy. |
-| `render.rs` | Render orchestration, `RenderState`, frame composition, intro output, resize handling, and `RunOutcome`. |
-| `render/palette.rs` | Terminal-specific palette tables and O(1) frame-symbol lookup. |
-| `render/frame_buffer.rs` | Reusable frame byte buffer, telnet newline conversion, and frame prefix helpers. |
-| `render/render_loop.rs` | Frame index advancement, frame-limit tracking, and target-delay sleeping. |
+| `render.rs` | Render orchestration, `RenderState`, turning pictures and changes into escape sequences (`Renderer`), the counter, intro output, and `RunOutcome`. |
+| `render/picture.rs` | What the animation looks like, without any terminal: which symbol each cell of each picture shows, and which cells change between two of them. |
+| `render/reel.rs` | What the terminal already shows and what it needs next: the precomputed updates, and when a complete picture is due instead. |
+| `render/palette.rs` | Terminal-specific palette tables and O(1) lookup of the bytes for a symbol. |
+| `render/frame_buffer.rs` | Reusable frame byte buffer, telnet newline conversion, cursor movement, and frame prefix helpers. |
+| `render/render_loop.rs` | The clock: which tick is due, sleeping until the next one, and frame-limit tracking. |
 | `render/benchmark.rs` | Benchmark frame accounting and stable report formatting. |
-| `render/screen.rs` | Test only: reads rendered bytes back into cells and colors for the animation baseline. |
+| `render/screen.rs` | Test only: reads rendered bytes back into cells and colors, for the animation baseline and for comparing updates with complete pictures. |
 | `runtime.rs` | Terminal restore sequences, signal handlers, resize flag, and session RAII guard. |
 | `sys.rs` | Everything that differs between platforms: the platform number table, Unix FFI declarations, and safe wrappers for signals, typed poll/read outcomes, write, ioctl, the stdout send timeout, and `_exit`. |
 | `main.rs` | Process-level composition and exit-code decisions. |
@@ -67,11 +69,17 @@ CLI arguments become `cli::Config`. `main.rs` combines `Config`, terminal metada
 
 `render::run` repeatedly:
 
-1. Updates terminal size after resize signals (local SIGWINCH) or, in telnet mode, after a mid-session NAWS update drained from the client between frames.
-2. Clears and prefixes a reusable `render::frame_buffer::FrameBuffer`.
-3. Calls `Renderer::render_frame`.
-4. Writes the buffer to stdout and flushes.
-5. Advances `render::render_loop::RenderLoop` state or returns `RunOutcome`.
+1. Takes over a new terminal size after a resize signal (local SIGWINCH) or, in telnet mode, after a NAWS update drained from the client between frames.
+2. Asks `Reel::draw` for the bytes that bring the terminal to the picture of the current tick, in a reusable `render::frame_buffer::FrameBuffer`.
+3. Writes them with one system call, or returns `RunOutcome` after the last frame.
+4. Lets `RenderLoop` sleep until the next tick is due. Tick `n` belongs to the moment `n * delay` after the start; after a stall the tick is the one the clock has reached.
+
+`Reel` draws in one of two ways:
+
+- **An update** is the normal case. The twelve steps from each picture to the next are worked out once for a size and palette, on the first tick after a complete picture, and replayed from then on. If ticks were skipped, the changes across them are worked out on the spot, so a slow client is sent less, not more. Every update also redraws one row in twelve in full, changed or not: other programs can write to the terminal and it does not tell us, so the only repair is to send everything again within a loop. Spreading that over the loop keeps the frames alike in size; one complete picture per loop would cost the same on average and arrive in one burst. The cursor is left in the top left corner, where typed characters the terminal echoes do little harm and Enter cannot scroll the picture.
+- **A complete picture** is drawn first, after a resize, and after a stall of a whole loop. It is also the only way when cells cannot be addressed one by one: with `--no-clear`, where the picture starts wherever the cursor was, and when a crop does not fit the terminal.
+
+Whatever was sent, the screen has to end up as a complete picture would have left it. The tests in `render/reel.rs` compare the two after every update.
 
 Frame data remains private to `animation.rs`. Rendering obtains an in-frame row through `frame_row(frame, row)` and converts its bytes to `FrameSymbol`; out-of-frame cells use the background symbol. Palette lookup remains an O(1) array index via `FrameSymbol::as_byte()`.
 
@@ -128,7 +136,7 @@ Current process policy:
 
 - **Fast:** few instructions per frame. No per-cell allocation, dynamic dispatch or format work; typed wrappers are fine where they compile down to passing values and indexing arrays.
 - **Steady:** the thousandth frame costs what the first did. Buffers are reused and nothing grows while the animation runs.
-- **Smooth:** frames appear on time, and a frame reaches the terminal in one write *(target)*.
+- **Smooth:** frames appear on time, and a frame reaches the terminal in one write.
 - **Small:** little memory, few wakeups, few bytes sent. This counts as much as speed, because the program spends its life running next to something else.
 
 A change is measured before it is called faster, and a change that was not meant to affect speed is measured as well, because that is where drift comes from. This section is the only place that says how and the only place that keeps the record.
@@ -137,14 +145,31 @@ A change is measured before it is called faster, and a change that was not meant
 
 The count has a blind spot: a `rep movs` copy counts as cheap and is not. When the C library, the allocation pattern or the way bytes are copied changes, compare elapsed time as well with `scripts/benchmark_matrix.sh`. Wall-clock times swing with the machine, so alternate the two binaries, take medians, and only compare numbers from one sitting.
 
-Instructions per frame, Rust 1.97.0, valgrind 3.22, x86_64 (the script labels the last mode VT100, but it draws the 16-color palette):
+`scripts/measure_session.py` plays a real session in a PTY and reports the other three: how far frames are from their schedule, how many writes and terminal reads a frame takes, and bytes, CPU time and memory. Run it when the clock, the output path or what is kept in memory changes. Counts and sizes repeat exactly; times depend on the machine.
 
-| Date | Commit | Build | Xterm 256-color | TrueColor | ANSI 16-color, 40x24 |
-| :--- | :--- | :--- | ---: | ---: | ---: |
-| 2026-12-21 | `5b56aa4` | glibc | 41,660 | 41,390 | 43,036 |
-| 2026-12-21 | `5b56aa4` | static musl (release) | 46,521 | 46,661 | 45,370 |
+Instructions per frame over 1,000 frames, Rust 1.97.0, valgrind 3.22, x86_64. A session is a plain `nyancat`; the other modes draw every frame complete.
 
-The second row shows the blind spot. On the machine it was measured on, the musl build took 11.7 µs per frame and the glibc build 2.9 µs, four times as long for 12% more instructions. Most of the difference is musl's `memcpy`, which the renderer calls for every few-byte color sequence; copying those inline brought it down to 4.3 µs in a trial. In return the static build keeps 444 kB resident instead of 2,256 kB, or 440 kB instead of 801 kB when shared pages are split between their users.
+| Date | Commit | Build | Session | Xterm 256-color | TrueColor | ANSI 16-color, 40x24 |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: |
+| 2026-12-21 | `5b56aa4` | glibc | 42,188 | 41,660 | 41,390 | 43,036 |
+| 2026-12-21 | `5b56aa4` | static musl (release) | 47,093 | 46,521 | 46,661 | 45,370 |
+| 2026-12-21 | `cfede8c` | glibc | 1,846 | 34,417 | 34,421 | 34,893 |
+| 2026-12-21 | `cfede8c` | static musl (release) | 1,511 | 34,520 | 34,524 | 35,017 |
+
+About 1,300 of the 1,846 are starting the process and working out the updates, spread over the 1,000 frames. A frame after that takes about 530.
+
+The first two rows show the blind spot. On the machine they were measured on, the musl build took four times as long per frame for 12% more instructions, because musl's `memcpy` starts slowly and the renderer called it for every few-byte color sequence. The palette now stores those padded to one size, which copies without a call.
+
+A session in xterm-256color at the default pace, release build, `5b56aa4` and `cfede8c`:
+
+| Goal | Measurement | 80x24 before | after | 200x50 before | after |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| Steady | Behind schedule after 150 frames | 25.0 ms | 0.2 ms | 23.9 ms | 0.4 ms |
+| Smooth | Writes per frame | 2 | 1 | 2 | 1 |
+| Smooth | Terminal reads per frame | 1.9 | 1.0 | 3.8 | 1.0 |
+| Small | Bytes per frame, average | 4,179 | 1,695 | 12,888 | 3,094 |
+| Small | Bytes per frame, largest | 4,313 | 2,448 | 13,064 | 4,197 |
+| Small | Anonymous memory | 104 kB | 128 kB | 112 kB | 152 kB |
 
 ## Test Policy
 

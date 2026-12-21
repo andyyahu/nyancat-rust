@@ -10,6 +10,7 @@ Unreleased (Rust Edition)
     * OPTIMIZATIONS:
         * Enabled LTO and aggressive release optimizations.
         * Pre-computed ANSI color palettes for faster rendering.
+        * Works out what changes between the twelve pictures once and sends only that, less than half the bytes per frame, with a row-by-row refresh that repairs a disturbed screen within one loop.
     * MAY 2026:
         * Added --version, bounded crop and terminal dimensions, and improved 256-color detection.
         * Added NO_COLOR support for monochrome output.
@@ -33,6 +34,10 @@ Unreleased (Rust Edition)
         * Arguments that are not valid UTF-8 are reported as CLI errors instead of panicking.
         * Write errors on a dead socket are reported and exit non-zero again instead of ending silently with status 0.
         * Telnet users can leave with q or Ctrl-C, which restores their terminal; the intro now says so instead of pointing only to ^]quit.
+        * Frames follow the clock, so small delays no longer add up, and after a stall the animation continues where it should be.
+        * Each frame reaches the terminal in a single write.
+        * The counter no longer wraps and scrolls the picture on terminals too narrow for it.
+        * A stdout that is open but not writable is reported as an error instead of being ignored.
         * Linux release archives contain a static binary that needs no particular libc version.
         * Building for a platform whose signal and ioctl numbers are unknown now fails instead of producing a binary that cannot see the terminal size (Linux on PowerPC, SPARC and MIPS).
     * DOCUMENTATION:

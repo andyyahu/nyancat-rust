@@ -94,7 +94,7 @@ The matrix script rebuilds the default release binary before measuring; set `NYA
 
 The report is one line that starts with `benchmark:` and gives `frames`, `elapsed_s`, `fps`, `bytes`, `avg_frame_bytes`, `max_frame_bytes` and `throughput_mib_s` as `key=value` pairs. The values depend on hardware, terminal mode, build profile, and output destination. Redirect stdout to `/dev/null` when measuring rendering throughput instead of terminal drawing speed.
 
-To compare two versions, count instructions instead: `scripts/benchmark_callgrind.sh 1000`. [`ARCHITECTURE.md`](ARCHITECTURE.md#performance) explains why and keeps the record.
+To compare two versions, count instructions instead: `scripts/benchmark_callgrind.sh 1000`. `scripts/measure_session.py` plays a real session and reports its pacing, writes, bytes and memory (Linux only). [`ARCHITECTURE.md`](ARCHITECTURE.md#performance) explains why and keeps the record.
 
 ## 💻 Usage
 
@@ -170,7 +170,7 @@ scripts/release_archive.sh
 - `src/animation.rs` - Frame data
 - `src/cli.rs` - Command-line parsing and configuration
 - `src/render.rs` - Render orchestration and frame composition
-- `src/render/` - Palette lookup, frame buffer, render loop timing, and benchmark accounting
+- `src/render/` - The pictures, what the terminal still needs of them, palettes, the frame clock, and benchmark accounting
 - `src/telnet.rs` - Telnet negotiation
 - `src/terminal.rs` - Terminal size and type detection
 - `src/runtime.rs` - Exit and signal handling
