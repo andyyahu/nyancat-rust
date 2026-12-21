@@ -8,7 +8,7 @@ const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
 const SIGPIPE: i32 = 13;
 const SIGTERM: i32 = 15;
-const SIGWINCH: i32 = 28;
+const SIGWINCH: i32 = PLATFORM.sigwinch;
 const POLLIN: i16 = 0x001;
 const POLLOUT: i16 = 0x004;
 const POLLERR: i16 = 0x008;
@@ -18,35 +18,69 @@ const SIG_DFL: usize = 0;
 const SIG_IGN: usize = 1;
 const SIG_ERR: usize = usize::MAX;
 
-// Linux defines nfds_t as unsigned long; Android and the supported BSD-family
-// targets define it as unsigned int. Keep the raw declaration ABI-accurate
-// without adding a runtime dependency solely for this alias.
+/// Values that differ between platforms and that std does not expose.
+struct Platform {
+    sigwinch: i32,
+    tiocgwinsz: IoctlRequest,
+}
+
+// There is no default on purpose. A wrong value compiles as well as a right
+// one and only shows up as a terminal size or a resize that never arrives, so
+// a platform nobody has looked up does not build. To open one, add its values
+// here from that platform's headers and check the two aliases below.
+const PLATFORM: Platform = if cfg!(any(target_os = "linux", target_os = "android"))
+    && cfg!(any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "riscv64",
+        target_arch = "riscv32",
+        target_arch = "loongarch64",
+        target_arch = "s390x",
+        target_arch = "m68k",
+        target_arch = "csky",
+        target_arch = "hexagon"
+    )) {
+    // The architectures that use the kernel's generic numbers. MIPS, PowerPC
+    // and SPARC have their own.
+    Platform {
+        sigwinch: 28,
+        tiocgwinsz: 0x5413,
+    }
+} else if cfg!(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+)) {
+    Platform {
+        sigwinch: 28,
+        tiocgwinsz: 0x4008_7468,
+    }
+} else {
+    panic!(
+        "nyancat has no signal and ioctl numbers for this platform; add them to PLATFORM in src/sys.rs"
+    )
+};
+
+const TIOCGWINSZ: IoctlRequest = PLATFORM.tiocgwinsz;
+
+// nfds_t is unsigned long on Linux and unsigned int on Android and the BSD
+// family.
 #[cfg(target_os = "linux")]
 type PollNfds = usize;
-
-#[cfg(any(
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
+#[cfg(not(target_os = "linux"))]
 type PollNfds = u32;
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const TIOCGWINSZ: usize = 0x5413;
-
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-const TIOCGWINSZ: usize = 0x4008_7468;
+// ioctl(2) takes its request as an int in musl and in Android's libc, and as
+// unsigned long everywhere else.
+#[cfg(any(target_env = "musl", target_os = "android"))]
+type IoctlRequest = i32;
+#[cfg(not(any(target_env = "musl", target_os = "android")))]
+type IoctlRequest = usize;
 
 pub type SignalHandler = extern "C" fn(i32);
 
@@ -126,7 +160,7 @@ struct PollFd {
 }
 
 unsafe extern "C" {
-    fn ioctl(fd: i32, request: usize, ...) -> i32;
+    fn ioctl(fd: i32, request: IoctlRequest, ...) -> i32;
     fn poll(fds: *mut PollFd, nfds: PollNfds, timeout: i32) -> i32;
     fn signal(signum: i32, handler: usize) -> usize;
     fn raise(signum: i32) -> i32;
