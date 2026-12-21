@@ -7,17 +7,17 @@ manifest_value() {
 
 NAME=$(manifest_value name)
 VERSION=$(manifest_value version)
-HOST=$(rustc -vV | sed -n 's/^host: //p')
+TARGET=$(scripts/release_target.sh)
 DIST=${DIST_DIR:-target/dist}
-ARCHIVE_ROOT="$NAME-v$VERSION-$HOST"
+ARCHIVE_ROOT="$NAME-v$VERSION-$TARGET"
 ARCHIVE="$DIST/$ARCHIVE_ROOT.tar.gz"
 
-if [ -z "$NAME" ] || [ -z "$VERSION" ] || [ -z "$HOST" ]; then
-    echo "could not read package name, version, or host target" >&2
+if [ -z "$NAME" ] || [ -z "$VERSION" ] || [ -z "$TARGET" ]; then
+    echo "could not read package name, version, or release target" >&2
     exit 1
 fi
 
-cargo build --release --locked
+cargo build --release --locked --target "$TARGET"
 
 mkdir -p "$DIST"
 STAGING_PARENT=$(mktemp -d "$DIST/.staging.XXXXXX")
@@ -30,7 +30,7 @@ mkdir -p \
     "$STAGING/share/man/man1" \
     "$STAGING/systemd"
 
-cp "target/release/$NAME" "$STAGING/bin/$NAME"
+cp "target/$TARGET/release/$NAME" "$STAGING/bin/$NAME"
 cp Cargo.lock Cargo.toml CHANGELOG LICENSE README.md "$STAGING/"
 cp ARCHITECTURE.md RELEASE_CHECKLIST.md ROADMAP.md "$STAGING/docs/"
 cp nyancat.1 "$STAGING/share/man/man1/nyancat.1"

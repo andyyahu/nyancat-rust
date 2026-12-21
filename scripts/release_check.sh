@@ -1,7 +1,8 @@
 #!/usr/bin/env sh
 set -eu
 
-BIN=${NYANCAT_BIN:-target/release/nyancat}
+# Everything below is built for, and run against, what a release ships.
+TARGET=$(scripts/release_target.sh)
 TMP=${TMPDIR:-/tmp}
 GOLDEN_DIR=${GOLDEN_DIR:-tests/golden}
 
@@ -31,6 +32,7 @@ package_list="$work_dir/package-list.out"
 archive_log="$work_dir/release-archive.log"
 archive_list="$work_dir/release-archive-list.out"
 archive_dir="$work_dir/archive"
+program_headers="$work_dir/program-headers.out"
 
 cleanup() {
     if [ -n "${signal_pid:-}" ]; then
@@ -103,18 +105,16 @@ echo "== cargo fmt --check =="
 cargo fmt --check
 
 echo "== cargo test =="
-cargo test --locked
+cargo test --locked --target "$TARGET"
 
 echo "== cargo clippy =="
-cargo clippy --locked --all-targets --all-features -- -D warnings
-
-echo "== cargo build --release =="
-cargo build --release --locked
+cargo clippy --locked --target "$TARGET" --all-targets --all-features -- -D warnings
 
 echo "== shell script syntax =="
 sh -n scripts/benchmark_matrix.sh
 sh -n scripts/benchmark_callgrind.sh
 sh -n scripts/release_archive.sh
+sh -n scripts/release_target.sh
 sh -n scripts/update_goldens.sh
 sh -n scripts/golden_outputs.sh
 PYTHONPYCACHEPREFIX="$work_dir/pycache" python3 -m py_compile scripts/pty_resize_smoke.py
@@ -127,6 +127,7 @@ check_contains "$package_list" "src/main.rs" "package source"
 check_contains "$package_list" "scripts/benchmark_matrix.sh" "package benchmark matrix"
 check_contains "$package_list" "scripts/benchmark_callgrind.sh" "package callgrind benchmark"
 check_contains "$package_list" "scripts/release_archive.sh" "package release archive helper"
+check_contains "$package_list" "scripts/release_target.sh" "package release target helper"
 check_contains "$package_list" "scripts/release_check.sh" "package release check"
 check_contains "$package_list" "scripts/pty_resize_smoke.py" "package PTY resize smoke"
 check_contains "$package_list" "scripts/update_goldens.sh" "package goldens updater"
@@ -162,7 +163,20 @@ check_contains "$archive_list" "/README.md" "archive README"
 check_contains "$archive_list" "/LICENSE" "archive license"
 check_absent "$archive_list" ".staging" "archive staging directory"
 
+tar -xzf "$archive_path" -C "$work_dir"
+archive_root=${archive_path##*/}
+shipped="$work_dir/${archive_root%.tar.gz}/bin/nyancat"
+case $TARGET in
+    *-linux-*)
+        readelf -lW "$shipped" > "$program_headers"
+        check_absent "$program_headers" "INTERP" "dynamic loader; the Linux release must be static"
+        ;;
+esac
+
 echo "== smoke tests =="
+# Run the binary out of the archive, so what passes here is the file a user
+# unpacks. NYANCAT_BIN substitutes another executable.
+BIN=${NYANCAT_BIN:-$shipped}
 scripts/golden_outputs.sh "$BIN" "$golden_out"
 for file in "$golden_out"/*.out "$GOLDEN_DIR"/*.out; do
     name=${file##*/}

@@ -29,6 +29,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
+          rustup target add "$(scripts/release_target.sh)"
 
       - name: Run release check
         run: scripts/release_check.sh
