@@ -14,7 +14,7 @@ mod terminal;
 use cli::{CliAction, Config, parse_args, print_usage, print_version};
 use output::{EarlyEnd, Output};
 use render::{BenchmarkReport, Palette, RenderState, run};
-use runtime::{Loan, TerminalSession};
+use runtime::{Loan, TerminalSession, Viewer};
 use std::env;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
@@ -85,21 +85,21 @@ fn play(mut config: Config) -> Result<Option<BenchmarkReport>, EarlyEnd> {
         config.show_intro = true;
     }
 
-    let (output, term, terminal_size, telnet_input) = if config.telnet {
+    let (output, term, terminal_size, viewer) = if config.telnet {
         let mut output = Output::to_telnet_client()?;
         let client = negotiate_telnet(&mut output)?;
         (
             output,
             client.info.term,
             client.info.size.unwrap_or_default(),
-            Some(client.input),
+            Viewer::Telnet(client.input),
         )
     } else {
         (
             Output::to_terminal()?,
             env::var("TERM").ok(),
             terminal_size(),
-            None,
+            Viewer::Local,
         )
     };
 
@@ -116,7 +116,7 @@ fn play(mut config: Config) -> Result<Option<BenchmarkReport>, EarlyEnd> {
     let palette = Palette::new(terminal_type);
     let state = RenderState::new(&config, terminal_size);
     let mut session = TerminalSession::enter(output, Loan::new(&config))?;
-    run(&config, state, &palette, telnet_input, &mut session)
+    run(&config, state, &palette, viewer, &mut session)
 }
 
 fn no_color_requested() -> bool {

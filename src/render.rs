@@ -10,9 +10,8 @@ mod screen;
 use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH, FrameSymbol, frame_count};
 use crate::cli::{AxisCrop, AxisRange, Config};
 use crate::output::EarlyEnd;
-use crate::runtime::{TerminalSession, take_resize_pending};
-use crate::telnet::SessionInput;
-use crate::terminal::{TerminalSize, terminal_size};
+use crate::runtime::{TerminalSession, Viewer};
+use crate::terminal::TerminalSize;
 pub(crate) use benchmark::BenchmarkReport;
 use benchmark::BenchmarkTracker;
 use frame_buffer::FrameBuffer;
@@ -297,7 +296,7 @@ pub(crate) fn run(
     config: &Config,
     state: RenderState,
     palette: &Palette,
-    mut telnet_input: Option<SessionInput>,
+    mut viewer: Viewer,
     session: &mut TerminalSession,
 ) -> Result<Option<BenchmarkReport>, EarlyEnd> {
     if config.show_intro {
@@ -311,14 +310,8 @@ pub(crate) fn run(
     let mut new_size = None;
 
     loop {
-        // SIGWINCH reports the local terminal. A telnet client reports its own
-        // between frames, below.
-        if !config.telnet && take_resize_pending() {
-            new_size = Some(terminal_size());
-        }
-
         buffer.clear();
-        if let Some(size) = new_size.take() {
+        if let Some(size) = new_size {
             reel.resize(size);
             if config.clear_screen {
                 // The previous frame was drawn for the old terminal size. Clear
@@ -343,12 +336,9 @@ pub(crate) fn run(
 
         render_loop.wait_for_next_tick();
 
-        // Drain any client input that arrived during the frame. Placed after
-        // the frame-limit check so finite runs (smoke tests, goldens) never
-        // depend on stdin state.
-        if let Some(input) = &mut telnet_input {
-            new_size = input.poll()?;
-        }
+        // Placed after the frame limit check so finite runs (smoke tests,
+        // goldens) never depend on what a telnet client sends.
+        new_size = viewer.poll_resize()?;
     }
 }
 

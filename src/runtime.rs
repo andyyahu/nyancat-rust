@@ -4,6 +4,8 @@
 use crate::cli::Config;
 use crate::output::{EarlyEnd, Output};
 use crate::sys;
+use crate::telnet::SessionInput;
+use crate::terminal::{TerminalSize, terminal_size};
 use std::io;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,10 +82,6 @@ impl Loan {
     }
 }
 
-pub(crate) fn take_resize_pending() -> bool {
-    RESIZE_PENDING.swap(false, Ordering::Relaxed)
-}
-
 /// The terminal while it is on loan. It is handed back when this is dropped,
 /// or by a signal handler when the process ends before that.
 pub(crate) struct TerminalSession {
@@ -115,6 +113,29 @@ impl Drop for TerminalSession {
         // nobody reads any more this goes nowhere either.
         let _ = self.output.send(self.loan.returning());
         BORROWED.store(false, Ordering::Relaxed);
+    }
+}
+
+/// How a session hears from whoever is watching. Once the animation runs, this
+/// is all that tells a local terminal from a telnet client.
+pub(crate) enum Viewer {
+    /// The window reports its size on SIGWINCH, and the wish to leave is a
+    /// signal that ends the process.
+    Local,
+    /// Both arrive among the bytes the client sends.
+    Telnet(SessionInput),
+}
+
+impl Viewer {
+    /// The new size of the viewer's window, if it changed since the last call.
+    /// Never waits.
+    pub(crate) fn poll_resize(&mut self) -> Result<Option<TerminalSize>, EarlyEnd> {
+        match self {
+            Self::Local => Ok(RESIZE_PENDING
+                .swap(false, Ordering::Relaxed)
+                .then(terminal_size)),
+            Self::Telnet(input) => input.poll(),
+        }
     }
 }
 

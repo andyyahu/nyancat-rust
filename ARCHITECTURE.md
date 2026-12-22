@@ -8,7 +8,7 @@ Twelve pictures in a loop, shown on time, on a terminal that is borrowed and han
 
 - **The cat** is always the same twelve pictures. They do not change while it runs, so working out once what differs from each to the next is enough, and only that needs to travel.
 - **The clock** decides which picture shows. A program that has fallen behind jumps to the right picture instead of playing the ones it missed, so delays never add up.
-- **The terminal** is borrowed, and only what can be returned may be borrowed. A local and a telnet session are the same thing; they differ only in how the size and the wish to leave arrive *(target)*.
+- **The terminal** is borrowed, and only what can be returned may be borrowed. A local and a telnet session are the same thing; they differ only in which screen can be returned, and in how the size and the wish to leave arrive.
 
 Three things the original does stay, because they are right and not because they are original:
 
@@ -56,7 +56,7 @@ Upstream is where the cat came from. It is not a reference for behavior here. A 
 | `render/benchmark.rs` | Benchmark frame accounting and stable report formatting. |
 | `render/screen.rs` | Test only: reads rendered bytes back into cells and colors, for the animation baseline and for comparing updates with complete pictures. |
 | `output.rs` | Everything that is written to stdout: one unbuffered write per call, how long to wait for a telnet client that stopped reading, and what a failed write means (`EarlyEnd`). |
-| `runtime.rs` | The loan: which terminal modes a session borrows (`Loan`), taking them and handing them back (`TerminalSession`), and the signal handlers, which do the same when a session is cut short. |
+| `runtime.rs` | The loan: which terminal modes a session borrows (`Loan`), taking them and handing them back (`TerminalSession`), how a session hears from its viewer (`Viewer`), and the signal handlers, which do the same when a session is cut short. |
 | `sys.rs` | Everything that differs between platforms: the platform number table, Unix FFI declarations, and safe wrappers for signals, typed poll/read outcomes, write, ioctl, the stdout send timeout, and `_exit`. |
 | `main.rs` | Process-level composition and exit-code decisions. |
 
@@ -66,11 +66,11 @@ CLI arguments become `cli::Config`. `main.rs` combines `Config`, terminal metada
 
 - `render::Palette`
 - `render::RenderState`
-- `render::run(config, state, palette, telnet_input, session)`
+- `render::run(config, state, palette, viewer, session)`
 
 `render::run` repeatedly:
 
-1. Takes over a new terminal size after a resize signal (local SIGWINCH) or, in telnet mode, after a NAWS update drained from the client between frames.
+1. Takes over the new terminal size if `Viewer` reported one: after SIGWINCH locally, after a NAWS update from a telnet client.
 2. Asks `Reel::draw` for the bytes that bring the terminal to the picture of the current tick, in a reusable `render::frame_buffer::FrameBuffer`.
 3. Writes them with one system call. After the last frame it returns.
 4. Lets `RenderLoop` sleep until the next tick is due. Tick `n` belongs to the moment `n * delay` after the start; after a stall the tick is the one the clock has reached.
