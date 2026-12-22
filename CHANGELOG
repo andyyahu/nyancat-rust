@@ -1,63 +1,29 @@
-Unreleased (Rust Edition)
-    * The Rust rewrite has not yet received a versioned release tag.
-    * COMPLETE REWRITE IN RUST:
-        * Significant performance improvements with repeatable benchmark reporting.
-        * Memory-safe rendering using Rust idiomatic patterns.
-        * Pure Cargo build system (legacy Makefiles removed).
-    * NEW FEATURES:
-        * TrueColor Support: Added -T/--truecolor flag for 24-bit HD rendering.
-        * Benchmark Mode: Added -b/--benchmark flag with 0ms delay and key-value render stats.
-    * OPTIMIZATIONS:
-        * Enabled LTO and aggressive release optimizations.
-        * Pre-computed ANSI color palettes for faster rendering.
-        * Works out what changes between the twelve pictures once and sends only that, less than half the bytes per frame, with a row-by-row refresh that repairs a disturbed screen within one loop.
-    * MAY 2026:
-        * Added --version, bounded crop and terminal dimensions, and improved 256-color detection.
-        * Added NO_COLOR support for monochrome output.
-        * Switched interactive sessions to the alternate screen and restored the terminal on more signals.
-        * Fixed rendering at the right edge and when the terminal is resized.
-    * JUNE 2026:
-        * Telnet sessions now reflow the animation when the client window changes size.
-        * Hardened the included systemd telnet service with security sandboxing.
-    * JULY 2026:
-        * Bounded remote telnet window reports and corrected unsupported-option negotiation.
-        * Preserved genuine telnet I/O failures instead of reporting every disconnect as success.
-        * Rejected unexpected positional arguments and invalid final crop ranges.
-        * Restored terminal state on unwinding panics and preserved conventional signal status.
-        * Made release publication wait for both platform artifacts and added SHA-256 checksums.
-        * Added real PTY resize and loopback telnet session regression tests.
-    * DECEMBER 2026:
-        * Exit signals now end the process even when stdout is blocked by a reader that stopped draining.
-        * Telnet sessions now end when the client accepts no output for 30 seconds instead of holding a connection slot forever.
-        * Telnet window-size updates that arrive together with the handshake are no longer dropped.
-        * --help and --version no longer panic when stdout is a closed pipe or a full device.
-        * Arguments that are not valid UTF-8 are reported as CLI errors instead of panicking.
-        * Write errors on a dead socket are reported and exit non-zero again instead of ending silently with status 0.
-        * Telnet users can leave with q or Ctrl-C, which restores their terminal; the intro now says so instead of pointing only to ^]quit.
-        * Frames follow the clock, so small delays no longer add up, and after a stall the animation continues where it should be.
-        * Each frame reaches the terminal in a single write.
-        * The counter no longer wraps and scrolls the picture on terminals too narrow for it.
-        * A stdout that is open but not writable is reported as an error instead of being ignored.
-        * Telnet sessions on a socket that was handed over in non-blocking mode no longer end when its buffer first fills up.
-        * Telnet sessions no longer use the alternate screen, hide the cursor or set the title, so nothing is left to repair after a client hangs up with ^]quit. The cursor shows in the top left corner of the picture instead.
-        * The window title is restored on exit where the terminal can save it. nyancat no longer renames screen or tmux windows; terminals that do not know that sequence, xterm among them, printed its text into the shell.
-        * Ctrl-\ restores the terminal like the other ways to leave.
-        * Ctrl-Z gives the terminal back to the shell, and fg takes it again and redraws the picture in the current window size.
-        * The picture is never larger than the terminal. A crop that does not fit shows its middle instead of wrapping or scrolling on every frame.
-        * A crop that leaves nothing to show is an error that names the available range, instead of an empty picture.
-        * --no-clear draws in place wherever the cursor is, instead of scrolling on every frame and filling the scrollback.
-        * A 40-column VT100 shows the whole cat instead of its left half.
-        * alacritty, foot, wezterm, contour, rio and rxvt-unicode-256color get 256 colors, and so does any terminal that sets COLORTERM to truecolor or 24bit. A dumb terminal gets characters.
-        * NO_COLOR holds for the introduction as well.
-        * Telnet windows beyond 512 columns, 256 rows or 65,536 cells are drawn on as far as that goes, instead of getting an 80x24 picture after two seconds.
-        * A telnet client that hangs up during negotiation ends its session at once.
-        * The included systemd service writes its errors to the journal instead of the visitor's screen.
-        * The message of an internal error is no longer lost with the alternate screen.
-        * Linux release archives contain a static binary that needs no particular libc version.
-        * Building for a platform whose signal and ioctl numbers are unknown now fails instead of producing a binary that cannot see the terminal size (Linux on PowerPC, SPARC and MIPS).
-    * DOCUMENTATION:
-        * Updated README.md, nyancat.1, release checklist, and architecture notes.
-        * Wrote down what the program is meant to be, and dropped the C version as a reference for behavior.
+2.0.0
+    The first release of nyancat in Rust. A cat with the body of a pop tart flies past the stars in your terminal and trails a rainbow, until you press Ctrl-C.
+
+    It began as a rewrite of the C version, which stopped at 1.5.2, and is a program of its own now. How to install it: https://github.com/andyyahu/nyancat-rust#from-a-release
+
+    What it does:
+
+    * Plays on any ANSI terminal, in 256 colors, 16 colors or plain characters, whichever suits it. `--truecolor` turns on 24-bit color, and setting `NO_COLOR` turns color off.
+    * Keeps time and takes little. After the first picture it sends only what changes, 1.7 kB per frame on an 80x24 terminal, and it runs in half a megabyte of memory.
+    * Follows the size of the window.
+    * Hands the terminal back when you leave with Ctrl-C or `Ctrl-\`, pause with Ctrl-Z, or something fails: your screen and cursor as they were, and the window title where the terminal can save it.
+    * Shows the cat to others over telnet. systemd units for that are included, and a visitor leaves with q or Ctrl-C.
+    * Needs nothing from your system. The program is one static file.
+
+    If you know the C version:
+
+    * `--delay`, `--truecolor`, `--benchmark` and `--version` are new.
+    * What was on the screen before is there again afterwards. The C version cleared it.
+    * The picture is never larger than the terminal. Of a crop that does not fit, the middle is shown.
+    * An unknown option, a stray argument or a number out of range is an error instead of being ignored. That includes `--frames 0`: leave the option out to play without end. Long options have to be written in full.
+    * Ctrl-C ends the program through the signal, which a shell shows as exit status 130 instead of 0.
+    * A telnet visitor keeps the cursor and the window title, sees the picture follow the window, and is disconnected after 30 seconds without reading.
+    * The names of screen and tmux windows are left alone.
+    * It is built with cargo instead of make.
+
+    The archive is for Linux on x86-64, and Linux is the supported platform. On other processors and on macOS, build it from source with Rust 1.85 or newer.
 
 ---
 Historical records for the original C implementation (v1.0 - v1.5.2)
