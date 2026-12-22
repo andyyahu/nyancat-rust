@@ -35,15 +35,16 @@ enum Screen {
     /// A screen of its own, without a cursor. The one in use before, with
     /// everything on it, is still there afterwards.
     Alternate,
-    /// The one in use, wiped, without a cursor. For a telnet client, who can
-    /// hang up before anything is handed back: on this screen their shell
-    /// goes on, while the alternate one would keep them until they reset it.
+    /// The one in use, wiped.
     Wiped,
     /// None. The animation is drawn at the cursor (`--no-clear`).
     Inline,
 }
 
 impl Loan {
+    /// A telnet client can hang up at any moment, and nothing can be handed back
+    /// to it then. So it is not asked for anything: no screen of its own, no
+    /// title, and its cursor stays visible.
     pub(crate) fn new(config: &Config) -> Self {
         Self {
             screen: match (config.clear_screen, config.telnet) {
@@ -51,7 +52,7 @@ impl Loan {
                 (true, true) => Screen::Wiped,
                 (false, _) => Screen::Inline,
             },
-            title: config.set_title,
+            title: config.set_title && !config.telnet,
         }
     }
 
@@ -67,7 +68,7 @@ impl Loan {
         };
         let screen: &[u8] = match self.screen {
             Screen::Alternate => b"\x1b[?1049h\x1b[H\x1b[2J\x1b[?25l",
-            Screen::Wiped => b"\x1b[H\x1b[2J\x1b[?25l",
+            Screen::Wiped => b"\x1b[H\x1b[2J",
             Screen::Inline => b"\x1b[s",
         };
         [title, screen]
@@ -77,7 +78,7 @@ impl Loan {
     const fn returning(self) -> [&'static [u8]; 2] {
         let screen: &[u8] = match self.screen {
             Screen::Alternate => b"\x1b[?25h\x1b[0m\x1b[?1049l",
-            Screen::Wiped => b"\x1b[?25h\x1b[0m\x1b[H\x1b[2J",
+            Screen::Wiped => b"\x1b[0m\x1b[H\x1b[2J",
             Screen::Inline => b"\x1b[0m\n",
         };
         // Only a title that was saved may be taken off the stack again. The
@@ -237,15 +238,14 @@ mod tests {
     }
 
     #[test]
-    fn a_telnet_session_stays_out_of_the_alternate_screen() {
+    fn a_telnet_session_borrows_nothing_but_the_space_on_the_screen() {
         let loan = Loan::new(&Config {
             telnet: true,
-            set_title: false,
             ..Config::default()
         });
 
-        assert_eq!(loan.taking().concat(), b"\x1b[H\x1b[2J\x1b[?25l");
-        assert_eq!(loan.returning().concat(), b"\x1b[?25h\x1b[0m\x1b[H\x1b[2J");
+        assert_eq!(loan.taking().concat(), b"\x1b[H\x1b[2J");
+        assert_eq!(loan.returning().concat(), b"\x1b[0m\x1b[H\x1b[2J");
     }
 
     #[test]

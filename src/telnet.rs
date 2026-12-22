@@ -177,10 +177,9 @@ impl SessionSource for StdinSessionSource {
 /// session instead of piling up unread input.
 ///
 /// Leaving from the keyboard matters because it is the only exit this side
-/// can clean up after: the terminal is restored before the connection closes.
-/// When the user ends the connection in their client instead (`^]quit`), the
-/// restore sequence has nowhere to go and their terminal stays as the last
-/// frame left it.
+/// can clean up after: the screen is cleared before the connection closes.
+/// When the user ends the connection in their client instead (`^]quit`), nothing
+/// reaches them any more and the last picture stays on their screen.
 ///
 /// Negotiation parses through the same instance and then hands it to the
 /// render loop, so a command that straddles the end of negotiation is still

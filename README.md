@@ -54,7 +54,7 @@ Then connect with:
 telnet localhost 23
 ```
 
-Press `q` or Ctrl-C to leave; the server then restores your terminal before it closes the connection. Closing the connection from the client side (`^]` then `quit`) also works, but the server cannot tidy up after that: the last picture stays on the screen and the cursor stays hidden until you run `reset`.
+Press `q` or Ctrl-C to leave; the server then clears the screen before it closes the connection. After closing the connection from the client side (`^]` then `quit`) the last picture stays on the screen until you clear it. Either way your terminal works as before: a telnet session changes neither the cursor nor the title, because it could not give them back to a client that hangs up.
 
 Example systemd service files are included in the `systemd/` directory.
 The supplied service expects the executable at `/usr/bin/nyancat`; adjust
@@ -121,7 +121,7 @@ nyancat -T
 | `-t` | `--telnet` | Speak Telnet over stdin/stdout; does not open a port |
 | `-T` | `--truecolor` | Enable 24-bit TrueColor rendering |
 | `-n` | `--no-counter` | Do not display the timer |
-| `-s` | `--no-title` | Do not set titlebar text |
+| `-s` | `--no-title` | Do not set titlebar text (a telnet session never does) |
 | `-e` | `--no-clear` | Do not clear screen between frames |
 | `-b` | `--benchmark` | Run with 0ms delay (Warning: high CPU) |
 | `-d` | `--delay` | Set delay (10ms - 1000ms) |

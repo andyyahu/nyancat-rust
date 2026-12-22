@@ -376,8 +376,8 @@ fn intro_text(colored: bool) -> String {
     let original_author = style("1;32", "K. Lange");
     let author = style("1;34", "Andy");
     let website = style("1;34", "https://github.com/andyyahu/nyancat-rust");
-    // q and Ctrl-C come first because only they let the server restore the
-    // terminal; after ^]quit the client has already hung up.
+    // q and Ctrl-C come first because only they let the server clear the screen
+    // behind it; after ^]quit the client has already hung up.
     let [q, ctrl_c, hang_up] = ["q", "Ctrl-C", "^]quit"].map(|keys| style("1;31", keys));
 
     format!(

@@ -39,7 +39,7 @@ Unreleased (Rust Edition)
         * The counter no longer wraps and scrolls the picture on terminals too narrow for it.
         * A stdout that is open but not writable is reported as an error instead of being ignored.
         * Telnet sessions on a socket that was handed over in non-blocking mode no longer end when its buffer first fills up.
-        * Telnet sessions no longer use the alternate screen, so a client that hangs up with ^]quit is no longer stuck on it. Its cursor still stays hidden until a reset.
+        * Telnet sessions no longer use the alternate screen, hide the cursor or set the title, so nothing is left to repair after a client hangs up with ^]quit. The cursor shows in the top left corner of the picture instead.
         * The window title is restored on exit where the terminal can save it. nyancat no longer renames screen or tmux windows; terminals that do not know that sequence, xterm among them, printed its text into the shell.
         * Ctrl-\ restores the terminal like the other ways to leave.
         * Ctrl-Z gives the terminal back to the shell, and fg takes it again and redraws the picture in the current window size.

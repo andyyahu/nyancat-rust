@@ -17,9 +17,8 @@ const IP: u8 = 244;
 const TTYPE: u8 = 24;
 const NAWS: u8 = 31;
 const FRAME_PREFIX: &[u8] = b"\x1b[u";
-const TERMINAL_ENTRY: &[u8] = b"\x1b[H\x1b[2J\x1b[?25l";
-const TERMINAL_RESTORE: &[u8] = b"\x1b[?25h\x1b[0m\x1b[H\x1b[2J";
-const ALTERNATE_SCREEN: &[u8] = b"\x1b[?1049";
+const TERMINAL_ENTRY: &[u8] = b"\x1b[H\x1b[2J";
+const TERMINAL_RESTORE: &[u8] = b"\x1b[0m\x1b[H\x1b[2J";
 const TELNET_NEWLINE: &[u8] = b"\r\0\n";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -133,22 +132,14 @@ fn spawn_telnet_child(
     Ok(ChildGuard { child })
 }
 
-/// Like `spawn_telnet`, but taking over the client's screen and cursor, as a
-/// deployed session does. The other tests pass `--no-clear`, which leaves
-/// nothing on the client's terminal to restore.
+/// Like `spawn_telnet`, but taking over the client's screen, as a deployed
+/// session does. The other tests pass `--no-clear`.
 fn spawn_full_screen_telnet() -> io::Result<(ChildGuard, TcpStream)> {
     let (client, server) = loopback_connection()?;
     let child_stdin: OwnedFd = server.try_clone()?.into();
     let child_stdout: OwnedFd = server.into();
     let child = Command::new(env!("CARGO_BIN_EXE_nyancat"))
-        .args([
-            "--telnet",
-            "--skip-intro",
-            "--delay",
-            "100",
-            "--no-title",
-            "--no-counter",
-        ])
+        .args(["--telnet", "--skip-intro", "--delay", "100", "--no-counter"])
         .stdin(Stdio::from(child_stdin))
         .stdout(Stdio::from(child_stdout))
         .stderr(Stdio::piped())
@@ -540,11 +531,17 @@ fn quit_keys_end_the_session_and_restore_the_client_terminal() -> io::Result<()>
             output.ends_with(TERMINAL_RESTORE),
             "{label}: the session did not end with the terminal restore sequence"
         );
-        // A client that hangs up instead could never be brought back from it.
-        assert!(
-            !contains(&output, ALTERNATE_SCREEN),
-            "{label}: the session used the alternate screen"
-        );
+        // A client that hangs up instead could never be given these back.
+        for (what, sequence) in [
+            ("a mode, such as the cursor's", &b"\x1b[?"[..]),
+            ("the title", b"\x1b]"),
+            ("the title stack", b"\x1b[22;"),
+        ] {
+            assert!(
+                !contains(&output, sequence),
+                "{label}: the session changed {what}"
+            );
+        }
     }
 
     Ok(())
