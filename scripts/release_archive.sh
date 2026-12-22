@@ -26,13 +26,13 @@ STAGING="$STAGING_PARENT/$ARCHIVE_ROOT"
 
 mkdir -p \
     "$STAGING/bin" \
-    "$STAGING/docs" \
     "$STAGING/share/man/man1" \
     "$STAGING/systemd"
 
 cp "target/$TARGET/release/$NAME" "$STAGING/bin/$NAME"
 cp Cargo.lock Cargo.toml CHANGELOG LICENSE README.md "$STAGING/"
-cp ARCHITECTURE.md RELEASE_CHECKLIST.md ROADMAP.md "$STAGING/docs/"
+# Next to README.md, which links to them.
+cp ARCHITECTURE.md RELEASE_CHECKLIST.md ROADMAP.md "$STAGING/"
 cp nyancat.1 "$STAGING/share/man/man1/nyancat.1"
 cp systemd/nyancat.socket systemd/nyancat@.service "$STAGING/systemd/"
 
