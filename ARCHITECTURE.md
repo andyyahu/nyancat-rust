@@ -96,7 +96,7 @@ The geometric crop options (`--min-rows`, `--max-rows`, `--min-cols`, `--max-col
 
 ## Runtime And Signals
 
-`Loan` says what a session borrows and has both sequences, the one that takes it and the one that hands it back, so a mode cannot be added to one and forgotten in the other. `TerminalSession::enter` sends the first; a session that exists is a terminal on loan. Normal execution and unwinding panics hand it back when the session is dropped. Signal paths cannot rely on unwinding, so they do the same with raw async-signal-safe output. `SIGHUP`, `SIGINT`, and `SIGTERM` all restore first and are then re-raised with their default action, so callers observe the conventional signal status.
+`Loan` says what a session borrows and has both sequences, the one that takes it and the one that hands it back, so a mode cannot be added to one and forgotten in the other. `TerminalSession::enter` sends the first; a session that exists is a terminal on loan. Normal execution and unwinding panics hand it back when the session is dropped. Signal paths cannot rely on unwinding, so they do the same with raw async-signal-safe output. `SIGHUP`, `SIGINT`, `SIGQUIT`, and `SIGTERM` all restore first and are then re-raised with their default action, so callers observe the conventional signal status.
 
 `SIGPIPE` has no handler. Rust's runtime ignores it, so a closed pipe is a write error like any other and takes the same way out: the run ends, `TerminalSession` restores, and `main.rs` picks the exit status. A handler would end the process from inside a write and compete with that decision.
 

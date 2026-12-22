@@ -6,6 +6,7 @@ use std::time::Duration;
 
 const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
+const SIGQUIT: i32 = 3;
 const SIGTERM: i32 = 15;
 const SIGWINCH: i32 = PLATFORM.sigwinch;
 const POLLIN: i16 = 0x001;
@@ -100,6 +101,7 @@ pub enum StdinRead {
 pub enum Signal {
     Hangup,
     Interrupt,
+    Quit,
     Terminate,
     WindowChanged,
 }
@@ -109,6 +111,7 @@ impl Signal {
         match self {
             Self::Hangup => SIGHUP,
             Self::Interrupt => SIGINT,
+            Self::Quit => SIGQUIT,
             Self::Terminate => SIGTERM,
             Self::WindowChanged => SIGWINCH,
         }
@@ -321,6 +324,7 @@ mod tests {
     fn signal_numbers_match_existing_unix_values() {
         assert_eq!(Signal::Hangup.number(), SIGHUP);
         assert_eq!(Signal::Interrupt.number(), SIGINT);
+        assert_eq!(Signal::Quit.number(), SIGQUIT);
         assert_eq!(Signal::Terminate.number(), SIGTERM);
         assert_eq!(Signal::WindowChanged.number(), SIGWINCH);
     }

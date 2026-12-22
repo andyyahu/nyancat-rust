@@ -28,6 +28,7 @@ TIMEOUT_SECONDS = 5.0
 QUIET_SECONDS = 0.3
 
 CTRL_C = b"\x03"
+CTRL_BACKSLASH = b"\x1c"
 
 CONTROL_SEQUENCE = re.compile(rb"\x1b\[([0-9;?]*)([@-~])")
 SET_TITLE = re.compile(rb"\x1b\]0;([^\x07]*)\x07")
@@ -232,7 +233,15 @@ def ctrl_c(binary):
         expect_untouched(shell)
 
 
-WAYS_TO_LEAVE = [frame_limit, ctrl_c]
+def ctrl_backslash(binary):
+    with Shell(binary) as shell:
+        expect_running(shell)
+        shell.type(CTRL_BACKSLASH)
+        expect_status(shell, "ended by SIGQUIT")
+        expect_untouched(shell)
+
+
+WAYS_TO_LEAVE = [frame_limit, ctrl_c, ctrl_backslash]
 
 
 def main():

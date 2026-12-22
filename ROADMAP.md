@@ -41,7 +41,7 @@
 
 終端機：
 
-- `Ctrl-Z` 和 `Ctrl-\` 離開時不還原終端機。
+- `Ctrl-Z` 暫停時不還原終端機。
 
 ## Near-Term Plan
 

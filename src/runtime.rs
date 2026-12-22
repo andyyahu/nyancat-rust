@@ -151,6 +151,7 @@ impl Viewer {
 fn install_signal_handlers() -> io::Result<()> {
     sys::install_signal_handler(sys::Signal::Hangup, handle_exit_signal)?;
     sys::install_signal_handler(sys::Signal::Interrupt, handle_exit_signal)?;
+    sys::install_signal_handler(sys::Signal::Quit, handle_exit_signal)?;
     sys::install_signal_handler(sys::Signal::Terminate, handle_exit_signal)?;
     sys::install_signal_handler(sys::Signal::WindowChanged, handle_resize_signal)
 }
