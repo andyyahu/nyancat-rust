@@ -87,7 +87,7 @@ Frame data remains private to `animation.rs`. Rendering obtains an in-frame row 
 
 Block-mode rows end with `\x1b[K` (erase-to-line-end). Cells are two columns wide, so an odd terminal width leaves a one-column gap on the right that the counter's `\x1b[J` would otherwise fill only on the last row, producing a one-cell protrusion at the bottom-right corner. The fill is visually a no-op at even widths and is left out of ASCII modes, which have no background to fill.
 
-Terminal dimensions enter the core as `terminal::TerminalSize`, which stores non-zero `u16` values capped at 10000 columns/rows and exposes signed accessors for crop arithmetic. Local dimensions are queried from stdout, the actual render destination. Untrusted telnet NAWS reports have a stricter boundary of 512 columns, 256 rows, and a 65,536-cell viewport area; larger updates are ignored before they can expand per-frame work or the reusable output buffer.
+Terminal dimensions enter the core as `terminal::TerminalSize`, which stores non-zero `u16` values capped at 10000 columns/rows and exposes signed accessors for crop arithmetic. Local dimensions are queried from stdout, the actual render destination. Untrusted telnet NAWS reports have a stricter boundary of 512 columns, 256 rows, and a 65,536-cell viewport area. A larger window is drawn on as far as that goes, and the sky fills the rest.
 
 `terminal::detect_terminal_type` matches substrings of `TERM` in order, so a name that contains another one comes first (`rxvt-256color` before `rxvt`). The generic `256color` check comes last: it catches names no earlier entry claims, such as `screen-256color` and `tmux-256color`, without overriding an explicit one.
 
