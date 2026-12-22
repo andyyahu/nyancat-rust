@@ -112,7 +112,7 @@ impl<'a> Painter<'a> {
     /// counter's \x1b[J would otherwise fill on the last row only, leaving a
     /// one-cell protrusion at the bottom-right corner.
     fn finish_row(&self, out: &mut FrameBuffer) {
-        if self.palette.output.is_some() {
+        if self.palette.has_color() {
             out.push_bytes(b"\x1b[K");
         }
     }
@@ -248,7 +248,7 @@ impl<'a> Renderer<'a> {
 
             // ASCII palettes (Vt220/Vt100, and NO_COLOR) carry no background, so
             // the counter omits its color escapes there and stays colorless.
-            let colored = self.palette.output.is_some();
+            let colored = self.palette.has_color();
             // Centering width is derived from the surrounding text length, not a
             // hardcoded constant, so the layout stays correct if the text changes.
             let text_len = (PREFIX.len() + SUFFIX.len()) as i32 + decimal_digits(elapsed_seconds);
@@ -292,7 +292,7 @@ pub(crate) fn run(
     session: &mut TerminalSession,
 ) -> Result<Option<BenchmarkReport>, EarlyEnd> {
     if config.show_intro {
-        show_intro(session, config)?;
+        show_intro(session, config, palette)?;
     }
 
     let mut reel = Reel::new(Renderer::new(config, palette), state);
@@ -334,58 +334,77 @@ pub(crate) fn run(
     }
 }
 
-fn show_intro(session: &mut TerminalSession, config: &Config) -> Result<(), EarlyEnd> {
-    let telnet = config.telnet;
-    let countdown_clock = 5;
+fn show_intro(
+    session: &mut TerminalSession,
+    config: &Config,
+    palette: &Palette,
+) -> Result<(), EarlyEnd> {
+    const COUNTDOWN: u32 = 5;
+    const STEP: Duration = Duration::from_millis(400);
 
-    for k in 0..countdown_clock {
-        let mut buffer = FrameBuffer::with_capacity(1024);
-        buffer.push_newlines(telnet, 3);
-        buffer.push_bytes(b"                             \x1b[1mNyancat Telnet Server\x1b[0m");
-        buffer.push_newlines(telnet, 2);
-        buffer.push_bytes(
-            b"             original by \x1b[1;32mK. Lange\x1b[0m; Rust edition by \x1b[1;34mAndy\x1b[0m",
-        );
-        buffer.push_newlines(telnet, 2);
-        buffer.push_bytes(b"        If things don't look right, try:");
-        buffer.push_newlines(telnet, 1);
-        buffer.push_bytes(b"                TERM=fallback telnet ...");
-        buffer.push_newlines(telnet, 2);
-        buffer.push_bytes(b"        Or on Windows:");
-        buffer.push_newlines(telnet, 1);
-        buffer.push_bytes(b"                telnet -t vtnt ...");
-        buffer.push_newlines(telnet, 2);
-        buffer.push_bytes(b"        Problems? Check the website:");
-        buffer.push_newlines(telnet, 1);
-        buffer.push_bytes(b"        \x1b[1;34mhttps://github.com/andyyahu/nyancat-rust\x1b[0m");
-        buffer.push_newlines(telnet, 2);
-        buffer.push_bytes(b"        This is a telnet server, remember your escape keys!");
-        buffer.push_newlines(telnet, 1);
-        // q and Ctrl-C come first because only they let the server restore
-        // the terminal; after ^]quit the client has already hung up.
-        buffer.push_bytes(
-            b"                \x1b[1;31mq\x1b[0m or \x1b[1;31mCtrl-C\x1b[0m to exit (\x1b[1;31m^]quit\x1b[0m if that fails)",
-        );
-        buffer.push_newlines(telnet, 2);
-        push_intro_countdown(&mut buffer, telnet, countdown_clock - k);
-
+    let text = intro_text(palette.has_color());
+    let mut buffer = FrameBuffer::with_capacity(1024);
+    for count in (1..=COUNTDOWN).rev() {
+        push_intro(&mut buffer, config.telnet, &text, count);
         session.send(buffer.as_bytes())?;
-        thread::sleep(Duration::from_millis(400));
-        if config.clear_screen {
-            session.send(b"\x1b[H")?;
-        } else {
-            session.send(b"\x1b[u")?;
-        }
+        thread::sleep(STEP);
+
+        buffer.clear();
+        buffer.push_frame_prefix(config.clear_screen);
     }
 
     if config.clear_screen {
-        session.send(b"\x1b[H\x1b[2J")?;
+        buffer.push_bytes(b"\x1b[2J");
     }
-
-    Ok(())
+    session.send(buffer.as_bytes())
 }
 
-fn push_intro_countdown(out: &mut FrameBuffer, telnet: bool, count: i32) {
+/// The introduction. Where the animation has no colour, it has none either.
+fn intro_text(colored: bool) -> String {
+    let style = |attributes: &str, text: &str| {
+        if colored {
+            format!("\x1b[{attributes}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    };
+    let title = style("1", "Nyancat Telnet Server");
+    let original_author = style("1;32", "K. Lange");
+    let author = style("1;34", "Andy");
+    let website = style("1;34", "https://github.com/andyyahu/nyancat-rust");
+    // q and Ctrl-C come first because only they let the server restore the
+    // terminal; after ^]quit the client has already hung up.
+    let [q, ctrl_c, hang_up] = ["q", "Ctrl-C", "^]quit"].map(|keys| style("1;31", keys));
+
+    format!(
+        "
+
+
+                             {title}
+
+             original by {original_author}; Rust edition by {author}
+
+        If things don't look right, try:
+                TERM=fallback telnet ...
+
+        Or on Windows:
+                telnet -t vtnt ...
+
+        Problems? Check the website:
+        {website}
+
+        This is a telnet server, remember your escape keys!
+                {q} or {ctrl_c} to exit ({hang_up} if that fails)
+
+"
+    )
+}
+
+fn push_intro(out: &mut FrameBuffer, telnet: bool, text: &str, count: u32) {
+    for line in text.lines() {
+        out.push_bytes(line.as_bytes());
+        out.push_newlines(telnet, 1);
+    }
     let _ = write!(out, "        Starting in {count}...                ");
     out.push_newlines(telnet, 1);
 }
@@ -610,15 +629,29 @@ mod tests {
     }
 
     #[test]
-    fn intro_countdown_uses_telnet_newline() {
-        let mut out = FrameBuffer::with_capacity(64);
+    fn the_intro_ends_every_line_the_way_telnet_wants_it() {
+        let mut out = FrameBuffer::with_capacity(1024);
 
-        push_intro_countdown(&mut out, true, 5);
+        push_intro(&mut out, true, &intro_text(true), 5);
 
+        let lines: Vec<_> = out.as_bytes().split(|&byte| byte == b'\n').collect();
+        let (last, lines) = lines.split_last().unwrap();
+        assert!(last.is_empty());
+        assert!(lines.iter().all(|line| line.ends_with(b"\r\0")));
         assert_eq!(
-            out.as_bytes(),
-            b"        Starting in 5...                \r\0\n"
+            lines.last().unwrap(),
+            b"        Starting in 5...                \r\0"
         );
+    }
+
+    #[test]
+    fn the_intro_has_colour_only_where_the_animation_has() {
+        let colored = intro_text(true);
+        let plain = intro_text(false);
+
+        assert!(colored.contains("\x1b[1;31mq\x1b[0m or "));
+        assert!(!plain.contains('\x1b'));
+        assert!(plain.contains("q or Ctrl-C to exit (^]quit if that fails)"));
     }
 
     #[test]

@@ -219,6 +219,32 @@ fn non_utf8_arguments_are_reported_as_cli_errors() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn no_color_holds_for_the_intro_as_well() -> io::Result<()> {
+    let output = nyancat()
+        .args(["--intro", "--frames", "1"])
+        .env("TERM", "xterm-256color")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert!(stdout.contains("Starting in 1..."));
+    assert!(stdout.contains("You have nyaned for"));
+    // Handing the terminal back resets it, and nothing else touches attributes.
+    let attributes: Vec<&str> = stdout
+        .split("\x1b[")
+        .skip(1)
+        .filter_map(|rest| {
+            let end = rest.find(|byte: char| byte.is_ascii_alphabetic())?;
+            rest[end..].starts_with('m').then(|| &rest[..end])
+        })
+        .collect();
+    assert_eq!(attributes, ["0"]);
+
+    Ok(())
+}
+
 /// Whether one edge leaves anything to show depends on the terminal, so this is
 /// found after the options were accepted. It must not have touched the terminal.
 #[test]

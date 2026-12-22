@@ -83,7 +83,7 @@ impl<'a> Reel<'a> {
                 renderer.render_frame(out, state, frame_index, seconds);
             }
         }
-        if renderer.config.telnet && renderer.palette.output.is_some() {
+        if renderer.config.telnet && renderer.palette.has_color() {
             // A client can hang up after any frame. Whatever is printed on that
             // terminal next must not take on the last colour drawn.
             out.push_bytes(b"\x1b[0m");
