@@ -95,36 +95,42 @@ impl Canvas {
     }
 }
 
-pub(crate) fn detect_terminal_type(term: Option<&str>, size: TerminalSize) -> TerminalType {
-    let Some(term) = term else {
-        return TerminalType::Ansi16;
-    };
-    let term = term.to_ascii_lowercase();
+/// Terminals with 256 colours that go by a name of their own.
+const OWN_NAMES: [&str; 5] = ["alacritty", "contour", "foot", "rio", "wezterm"];
 
-    if term.contains("xterm") || term.contains("toaru") {
+/// Which palette suits a terminal, going by what it says about itself: its
+/// `TERM` name, and `COLORTERM`, which only reaches local programs.
+///
+/// 24-bit colour is not chosen here. The 256 colours look much the same in fewer
+/// bytes, and what is between us and the terminal may not know the longer
+/// sequences. Who wants them has `--truecolor`.
+pub(crate) fn detect_terminal_type(
+    term: Option<&str>,
+    colorterm: Option<&str>,
+    size: TerminalSize,
+) -> TerminalType {
+    let term = term.unwrap_or_default().to_ascii_lowercase();
+
+    if term.contains("256color") || term.contains("xterm") || term.contains("toaru") {
         TerminalType::Xterm256
     } else if term.contains("linux") {
         TerminalType::Linux
     } else if term.contains("vtnt") || term.contains("cygwin") {
         TerminalType::Vtnt
-    } else if term.contains("vt220") {
+    } else if term.contains("vt220") || term == "dumb" {
         TerminalType::Vt220
     } else if term.contains("fallback") {
         TerminalType::Fallback
-    } else if term.contains("rxvt-256color") {
-        TerminalType::Xterm256
     } else if term.contains("rxvt") {
         TerminalType::Linux
     } else if term.contains("vt100") && size.width() == 40 {
         TerminalType::Vt100Ascii
-    } else if term.starts_with("st") {
+    } else if term.starts_with("st") || OWN_NAMES.iter().any(|name| term.starts_with(name)) {
         TerminalType::Xterm256
     } else if term.starts_with("truecolor") {
         TerminalType::TrueColor
-    } else if term.contains("256color") {
-        // Any other terminal that advertises 256-color support, such as
-        // screen-256color or tmux-256color. Placed last so that it never
-        // overrides an explicit branch above.
+    } else if matches!(colorterm, Some("truecolor" | "24bit")) {
+        // Unknown by name, but whoever has 24-bit colour has the 256 as well.
         TerminalType::Xterm256
     } else {
         TerminalType::Ansi16
@@ -135,51 +141,70 @@ pub(crate) fn detect_terminal_type(term: Option<&str>, size: TerminalSize) -> Te
 mod tests {
     use super::*;
 
+    fn detect(term: &str) -> TerminalType {
+        detect_terminal_type(Some(term), None, TerminalSize::new(80, 24))
+    }
+
     #[test]
-    fn detects_expected_terminal_types() {
+    fn terminals_are_recognised_by_name() {
+        for (term, expected) in [
+            ("xterm", TerminalType::Xterm256),
+            ("XTERM-256COLOR", TerminalType::Xterm256),
+            ("xterm-kitty", TerminalType::Xterm256),
+            ("screen-256color", TerminalType::Xterm256),
+            ("tmux-256color", TerminalType::Xterm256),
+            ("st-256color", TerminalType::Xterm256),
+            // 256 colours count for more than the name in front of them.
+            ("rxvt-unicode-256color", TerminalType::Xterm256),
+            ("rxvt-unicode", TerminalType::Linux),
+            ("alacritty", TerminalType::Xterm256),
+            ("contour-latest", TerminalType::Xterm256),
+            ("foot-extra", TerminalType::Xterm256),
+            ("rio", TerminalType::Xterm256),
+            ("wezterm", TerminalType::Xterm256),
+            ("linux", TerminalType::Linux),
+            ("vtnt", TerminalType::Vtnt),
+            ("fallback", TerminalType::Fallback),
+            ("truecolor", TerminalType::TrueColor),
+            // No colours, and at most 16.
+            ("vt220", TerminalType::Vt220),
+            ("dumb", TerminalType::Vt220),
+            ("screen", TerminalType::Ansi16),
+            ("ansi", TerminalType::Ansi16),
+        ] {
+            assert_eq!(detect(term), expected, "{term}");
+        }
+
         assert_eq!(
-            detect_terminal_type(Some("xterm-256color"), TerminalSize::new(80, 24)),
-            TerminalType::Xterm256
-        );
-        assert_eq!(
-            detect_terminal_type(Some("linux"), TerminalSize::new(80, 24)),
-            TerminalType::Linux
-        );
-        assert_eq!(
-            detect_terminal_type(Some("vt220"), TerminalSize::new(80, 24)),
-            TerminalType::Vt220
-        );
-        assert_eq!(
-            detect_terminal_type(Some("vt100"), TerminalSize::new(40, 24)),
-            TerminalType::Vt100Ascii
-        );
-        assert_eq!(
-            detect_terminal_type(None, TerminalSize::new(80, 24)),
+            detect_terminal_type(None, None, TerminalSize::new(80, 24)),
             TerminalType::Ansi16
         );
     }
 
     #[test]
-    fn terminals_advertising_256color_use_the_256_color_palette() {
-        // screen, tmux and other *-256color terminals without a branch of their own.
+    fn only_a_vt100_of_40_columns_gets_narrow_cells() {
         assert_eq!(
-            detect_terminal_type(Some("screen-256color"), TerminalSize::new(80, 24)),
-            TerminalType::Xterm256
+            detect_terminal_type(Some("vt100"), None, TerminalSize::new(40, 24)),
+            TerminalType::Vt100Ascii
         );
-        assert_eq!(
-            detect_terminal_type(Some("tmux-256color"), TerminalSize::new(80, 24)),
-            TerminalType::Xterm256
-        );
-        // The explicit rxvt-256color branch must still win over the rxvt branch.
-        assert_eq!(
-            detect_terminal_type(Some("rxvt-256color"), TerminalSize::new(80, 24)),
-            TerminalType::Xterm256
-        );
-        // Plain screen advertises only 8/16 colors, so it stays the 16-color fallback.
-        assert_eq!(
-            detect_terminal_type(Some("screen"), TerminalSize::new(80, 24)),
-            TerminalType::Ansi16
-        );
+        assert_eq!(detect("vt100"), TerminalType::Ansi16);
+    }
+
+    #[test]
+    fn colorterm_speaks_for_terminals_without_a_known_name() {
+        for (term, colorterm, expected) in [
+            ("brand-new", "truecolor", TerminalType::Xterm256),
+            ("brand-new", "24bit", TerminalType::Xterm256),
+            ("brand-new", "yes", TerminalType::Ansi16),
+            ("linux", "truecolor", TerminalType::Linux),
+            ("dumb", "truecolor", TerminalType::Vt220),
+        ] {
+            assert_eq!(
+                detect_terminal_type(Some(term), Some(colorterm), TerminalSize::new(80, 24)),
+                expected,
+                "{term} with COLORTERM={colorterm}"
+            );
+        }
     }
 
     #[test]

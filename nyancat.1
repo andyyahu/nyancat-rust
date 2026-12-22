@@ -90,6 +90,15 @@ Show help message and exit.
 Show version information and exit.
 .SH ENVIRONMENT
 .TP
+.B TERM
+Selects the palette: 256 colors, 16 colors, or plain characters for terminals without color.
+.TP
+.B COLORTERM
+If it is truecolor or 24bit, a terminal whose name in
+.B TERM
+is unknown counts as a 256-color terminal. 24-bit color is only used with
+.B \-\-truecolor.
+.TP
 .B NO_COLOR
 When set to a non-empty value, render in monochrome ASCII and omit styling from the introduction, help and diagnostics (see https://no\-color.org). Render-mode selection is ignored in telnet mode, where color is the connecting client's concern.
 .SH TELNET DEPLOYMENT

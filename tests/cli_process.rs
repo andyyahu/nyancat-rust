@@ -294,6 +294,21 @@ fn no_color_holds_for_the_intro_as_well() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn colorterm_reaches_the_choice_of_the_palette() -> io::Result<()> {
+    let output = nyancat()
+        .args(["--frames", "1"])
+        .env("TERM", "brand-new")
+        .env("COLORTERM", "truecolor")
+        .env_remove("NO_COLOR")
+        .stdin(Stdio::null())
+        .output()?;
+
+    assert!(String::from_utf8_lossy(&output.stdout).contains("\x1b[48;5;17m"));
+
+    Ok(())
+}
+
 /// Whether one edge leaves anything to show depends on the terminal, so this is
 /// found after the options were accepted. It must not have touched the terminal.
 #[test]

@@ -89,7 +89,7 @@ Block-mode rows end with `\x1b[K` (erase-to-line-end). Cells are two columns wid
 
 Terminal dimensions enter the core as `terminal::TerminalSize`, which stores non-zero `u16` values capped at 10000 columns/rows and exposes signed accessors for crop arithmetic. Local dimensions are queried from stdout, the actual render destination. Untrusted telnet NAWS reports have a stricter boundary of 512 columns, 256 rows, and a 65,536-cell viewport area. A larger window is drawn on as far as that goes, and the sky fills the rest.
 
-`terminal::detect_terminal_type` matches substrings of `TERM` in order, so a name that contains another one comes first (`rxvt-256color` before `rxvt`). The generic `256color` check comes last: it catches names no earlier entry claims, such as `screen-256color` and `tmux-256color`, without overriding an explicit one.
+`terminal::detect_terminal_type` goes by the name in `TERM`, and the order of its checks matters: `256color` anywhere in a name counts for more than the name around it. The list of terminals with a name of their own is short on purpose. Locally a new one is recognized by `COLORTERM`, which every terminal with 24-bit color sets; the list is for telnet and `ssh`, which only pass `TERM` on. Neither selects 24-bit color, which costs about 30% more bytes for nearly the same picture and is garbled by an older `screen` in between; that is what `--truecolor` is for.
 
 CLI option metadata lives in `cli::OPTION_SPECS`. Parsing, value arity, and generated `--help` output all use that table so public option drift is caught in one module.
 

@@ -86,25 +86,27 @@ fn play(mut config: Config) -> Result<Option<BenchmarkReport>, EarlyEnd> {
         config.show_intro = true;
     }
 
-    let (output, term, canvas, viewer) = if config.telnet {
+    let (output, canvas, viewer, mut terminal_type) = if config.telnet {
         let mut output = Output::to_telnet_client()?;
         let client = negotiate_telnet(&mut output)?;
+        let canvas = Canvas::Terminal(client.info.size.unwrap_or_default());
         (
             output,
-            client.info.term,
-            Canvas::Terminal(client.info.size.unwrap_or_default()),
+            canvas,
             Viewer::Telnet(client.input),
+            detect_terminal_type(client.info.term.as_deref(), None, canvas.size()),
         )
     } else {
+        let canvas = Canvas::local();
+        let [term, colorterm] = ["TERM", "COLORTERM"].map(|name| env::var(name).ok());
         (
             Output::to_terminal()?,
-            env::var("TERM").ok(),
-            Canvas::local(),
+            canvas,
             Viewer::Local,
+            detect_terminal_type(term.as_deref(), colorterm.as_deref(), canvas.size()),
         )
     };
 
-    let mut terminal_type = detect_terminal_type(term.as_deref(), canvas.size());
     if config.truecolor {
         terminal_type = TerminalType::TrueColor;
     }

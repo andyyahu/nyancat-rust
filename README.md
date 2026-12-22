@@ -139,6 +139,7 @@ A crop never makes the picture larger than the terminal. Of a range that does no
 
 ### Environment
 
+- `TERM` — selects the palette: 256 colors, 16 colors, or plain characters for terminals without color. A name nyancat does not know counts as a 256-color terminal if `COLORTERM` is `truecolor` or `24bit`. 24-bit color is only used with `--truecolor`.
 - `NO_COLOR` — when set to a non-empty value, nyancat renders in monochrome ASCII and omits styling from the introduction, help and diagnostics (honoring [no-color.org](https://no-color.org)). Render-mode selection does not apply to telnet sessions, where color is the connecting client's concern.
 
 ## 🔧 Development
