@@ -32,7 +32,7 @@
 
 仍保留的條件式方向：
 
-- app-level error enum 只有在 runtime / telnet / CLI 錯誤語意真的需要跨模組統一時才做。
+- 跨模組共用的錯誤語意只有「輸出為什麼提早結束」（`output::EarlyEnd`）。涵蓋全部的 app-level error enum 仍然不做，除非有第二種語意需要統一。
 - 更大幅的 render / telnet / sys 重構必須先用 release gate 和 benchmark 保護行為。
 
 ## Gaps To The Goals
@@ -105,7 +105,6 @@
 - `cli.rs` 已有 `OPTION_SPECS`，目前用測試防止 README / manpage option drift；後續若文件格式穩定，可再考慮由同一份資料生成 option table。
 - `render.rs` 已拆出 `palette`、`frame_buffer`、`render_loop`、`benchmark` 這些自然邊界；後續只有在 `Renderer` / `RenderState` 長出新責任時再繼續拆。
 - `telnet.rs` 目前可測性已足夠，除非新增協定行為，否則不急著拆。
-- app-level error enum 仍是條件式保留項，只有錯誤語意跨模組變複雜時才做。
 
 完成標準：
 

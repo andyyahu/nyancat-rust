@@ -9,8 +9,9 @@ mod screen;
 
 use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH, FrameSymbol, frame_count};
 use crate::cli::{AxisCrop, AxisRange, Config};
-use crate::runtime::take_resize_pending;
-use crate::telnet::{SessionEvent, SessionInput};
+use crate::output::EarlyEnd;
+use crate::runtime::{TerminalSession, take_resize_pending};
+use crate::telnet::SessionInput;
 use crate::terminal::{TerminalSize, terminal_size};
 pub(crate) use benchmark::BenchmarkReport;
 use benchmark::BenchmarkTracker;
@@ -19,9 +20,7 @@ pub(crate) use palette::Palette;
 use picture::{for_each_change, for_each_run};
 use reel::Reel;
 use render_loop::RenderLoop;
-use std::fs::File;
-use std::io::{self, Write};
-use std::os::fd::AsFd;
+use std::io::Write;
 use std::thread;
 use std::time::Duration;
 
@@ -82,15 +81,6 @@ impl RenderState {
             (FRAME_HEIGHT as i32 + (terminal_height - 1)) / 2,
         )
     }
-}
-
-pub(crate) enum RunOutcome {
-    /// The run ended cleanly: the frame limit was reached, or the telnet
-    /// user asked to leave or disconnected.
-    Finished {
-        clear_screen: bool,
-        benchmark: Option<BenchmarkReport>,
-    },
 }
 
 /// Turns runs of cells into bytes, naming a colour only when it changes.
@@ -301,21 +291,15 @@ fn decimal_digits(mut value: u64) -> i32 {
     digits
 }
 
-/// Stdout without std's line buffer, which would split every frame at its last
-/// newline and send the rest in a second write.
-fn unbuffered_stdout() -> io::Result<File> {
-    let mut stdout = io::stdout();
-    stdout.flush()?;
-    Ok(File::from(stdout.as_fd().try_clone_to_owned()?))
-}
-
+/// Shows the animation until the frame limit is reached, and returns the
+/// benchmark report if one was asked for.
 pub(crate) fn run(
-    config: Config,
+    config: &Config,
     state: RenderState,
-    palette: Palette,
+    palette: &Palette,
     mut telnet_input: Option<SessionInput>,
-) -> io::Result<RunOutcome> {
-    let mut stdout = unbuffered_stdout()?;
+    session: &mut TerminalSession,
+) -> Result<Option<BenchmarkReport>, EarlyEnd> {
     let mut buffer = FrameBuffer::with_capacity(32 * 1024);
 
     if config.set_title {
@@ -332,13 +316,13 @@ pub(crate) fn run(
     } else {
         buffer.push_bytes(b"\x1b[s");
     }
-    stdout.write_all(buffer.as_bytes())?;
+    session.send(buffer.as_bytes())?;
 
     if config.show_intro {
-        show_intro(&mut stdout, config.telnet, config.clear_screen)?;
+        show_intro(session, config)?;
     }
 
-    let mut reel = Reel::new(Renderer::new(&config, &palette), state);
+    let mut reel = Reel::new(Renderer::new(config, palette), state);
     let mut render_loop = RenderLoop::new(config.delay);
     let mut benchmark = config.benchmark.then(BenchmarkTracker::new);
     let mut new_size = None;
@@ -365,16 +349,13 @@ pub(crate) fn run(
             render_loop.tick(),
             render_loop.elapsed_seconds(),
         );
-        stdout.write_all(buffer.as_bytes())?;
+        session.send(buffer.as_bytes())?;
         if let Some(benchmark) = &mut benchmark {
             benchmark.record_frame(buffer.as_bytes().len());
         }
 
         if render_loop.finish_frame(config.frame_limit) {
-            return Ok(RunOutcome::Finished {
-                clear_screen: config.clear_screen,
-                benchmark: benchmark.map(BenchmarkTracker::finish),
-            });
+            return Ok(benchmark.map(BenchmarkTracker::finish));
         }
 
         render_loop.wait_for_next_tick();
@@ -383,21 +364,13 @@ pub(crate) fn run(
         // the frame-limit check so finite runs (smoke tests, goldens) never
         // depend on stdin state.
         if let Some(input) = &mut telnet_input {
-            match input.poll()? {
-                Some(SessionEvent::Resize(size)) => new_size = Some(size),
-                Some(SessionEvent::Quit | SessionEvent::Disconnected) => {
-                    return Ok(RunOutcome::Finished {
-                        clear_screen: config.clear_screen,
-                        benchmark: benchmark.map(BenchmarkTracker::finish),
-                    });
-                }
-                None => {}
-            }
+            new_size = input.poll()?;
         }
     }
 }
 
-fn show_intro(out: &mut impl Write, telnet: bool, clear_screen: bool) -> io::Result<()> {
+fn show_intro(session: &mut TerminalSession, config: &Config) -> Result<(), EarlyEnd> {
+    let telnet = config.telnet;
     let countdown_clock = 5;
 
     for k in 0..countdown_clock {
@@ -431,17 +404,17 @@ fn show_intro(out: &mut impl Write, telnet: bool, clear_screen: bool) -> io::Res
         buffer.push_newlines(telnet, 2);
         push_intro_countdown(&mut buffer, telnet, countdown_clock - k);
 
-        out.write_all(buffer.as_bytes())?;
+        session.send(buffer.as_bytes())?;
         thread::sleep(Duration::from_millis(400));
-        if clear_screen {
-            out.write_all(b"\x1b[H")?;
+        if config.clear_screen {
+            session.send(b"\x1b[H")?;
         } else {
-            out.write_all(b"\x1b[u")?;
+            session.send(b"\x1b[u")?;
         }
     }
 
-    if clear_screen {
-        out.write_all(b"\x1b[H\x1b[2J\x1b[?25l")?;
+    if config.clear_screen {
+        session.send(b"\x1b[H\x1b[2J\x1b[?25l")?;
     }
 
     Ok(())

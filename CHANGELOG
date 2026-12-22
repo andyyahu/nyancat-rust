@@ -38,6 +38,7 @@ Unreleased (Rust Edition)
         * Each frame reaches the terminal in a single write.
         * The counter no longer wraps and scrolls the picture on terminals too narrow for it.
         * A stdout that is open but not writable is reported as an error instead of being ignored.
+        * Telnet sessions on a socket that was handed over in non-blocking mode no longer end when its buffer first fills up.
         * Linux release archives contain a static binary that needs no particular libc version.
         * Building for a platform whose signal and ioctl numbers are unknown now fails instead of producing a binary that cannot see the terminal size (Linux on PowerPC, SPARC and MIPS).
     * DOCUMENTATION:

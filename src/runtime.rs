@@ -1,5 +1,6 @@
+use crate::output::{EarlyEnd, Output};
 use crate::sys;
-use std::io::{self, Write};
+use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -12,34 +13,35 @@ static RESIZE_PENDING: AtomicBool = AtomicBool::new(false);
 /// altogether cannot keep SIGTERM/SIGINT/SIGHUP from ending the process.
 const SIGNAL_RESTORE_GRACE: Duration = Duration::from_secs(1);
 
-fn set_clear_screen_on_exit(clear_screen: bool) {
-    CLEAR_SCREEN_ON_EXIT.store(clear_screen, Ordering::Relaxed);
-}
-
 pub(crate) fn take_resize_pending() -> bool {
     RESIZE_PENDING.swap(false, Ordering::Relaxed)
 }
 
 pub(crate) struct TerminalSession {
+    output: Output,
     clear_screen: bool,
 }
 
 impl TerminalSession {
-    pub(crate) fn new(clear_screen: bool) -> io::Result<Self> {
-        set_clear_screen_on_exit(clear_screen);
+    pub(crate) fn new(output: Output, clear_screen: bool) -> io::Result<Self> {
+        CLEAR_SCREEN_ON_EXIT.store(clear_screen, Ordering::Relaxed);
         install_signal_handlers()?;
-        Ok(Self { clear_screen })
+        Ok(Self {
+            output,
+            clear_screen,
+        })
     }
 
-    pub(crate) fn set_clear_screen(&mut self, clear_screen: bool) {
-        self.clear_screen = clear_screen;
-        set_clear_screen_on_exit(clear_screen);
+    pub(crate) fn send(&mut self, bytes: &[u8]) -> Result<(), EarlyEnd> {
+        self.output.send(bytes)
     }
 }
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
-        let _ = restore_terminal(self.clear_screen);
+        // How the session ended is already decided, and when it ended because
+        // nobody reads any more this goes nowhere either.
+        let _ = self.output.send(restore_sequence(self.clear_screen));
     }
 }
 
@@ -66,12 +68,6 @@ extern "C" fn handle_exit_signal(signal_number: i32) {
 
 extern "C" fn handle_resize_signal(_: i32) {
     RESIZE_PENDING.store(true, Ordering::Relaxed);
-}
-
-fn restore_terminal(clear_screen: bool) -> io::Result<()> {
-    let mut stdout = io::stdout().lock();
-    stdout.write_all(restore_sequence(clear_screen))?;
-    stdout.flush()
 }
 
 fn restore_sequence(clear_screen: bool) -> &'static [u8] {

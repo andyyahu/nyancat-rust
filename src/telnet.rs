@@ -1,6 +1,7 @@
+use crate::output::{EarlyEnd, Output};
 use crate::sys;
 use crate::terminal::TerminalSize;
-use std::io::{self, Write};
+use std::io;
 use std::time::{Duration, Instant};
 
 const IAC: u8 = 255;
@@ -15,17 +16,6 @@ const TELNET_OPTION_COUNT: usize = 256;
 const MAX_NAWS_WIDTH: u16 = 512;
 const MAX_NAWS_HEIGHT: u16 = 256;
 const MAX_NAWS_VIEWPORT_AREA: u32 = 65_536;
-
-// A client that stays connected but stops reading would otherwise hold its
-// process, and with it one slot of the supervisor's connection budget, in a
-// blocking write for as long as it likes. The timeout only runs while a write
-// is waiting and the client accepts no bytes at all, so a slow link that
-// still drains is unaffected, and a paused client is dropped only after the
-// socket buffers have filled up as well.
-const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(30);
-// Used once a write has stalled: the smallest timeout the socket accepts, so
-// later writes to the same client fail immediately.
-const ABANDONED_WRITE_TIMEOUT: Duration = Duration::from_millis(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TelnetCommand {
@@ -160,15 +150,6 @@ impl ByteSource for TimeoutReader {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SessionEvent {
-    Resize(TerminalSize),
-    /// The user asked to leave (`q`, Ctrl-C or a telnet Interrupt Process)
-    /// and the connection is still open.
-    Quit,
-    Disconnected,
-}
-
 trait SessionSource {
     fn readiness(&mut self) -> io::Result<sys::PollReadiness>;
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<sys::StdinRead>;
@@ -246,17 +227,17 @@ impl SessionInput {
         resized
     }
 
-    /// Non-blocking drain of pending client input. EOF means the client
-    /// disconnected cleanly; poll and read failures remain runtime errors.
-    /// A request to leave wins over a window-size update in the same drain.
-    pub(crate) fn poll(&mut self) -> io::Result<Option<SessionEvent>> {
+    /// Non-blocking drain of pending client input. Returns the new window
+    /// size if the client reported one. A request to leave wins over that, and
+    /// so does a closed connection.
+    pub(crate) fn poll(&mut self) -> Result<Option<TerminalSize>, EarlyEnd> {
         self.poll_with_source(&mut StdinSessionSource)
     }
 
     fn poll_with_source(
         &mut self,
         source: &mut impl SessionSource,
-    ) -> io::Result<Option<SessionEvent>> {
+    ) -> Result<Option<TerminalSize>, EarlyEnd> {
         let mut buffer = [0u8; 1024];
         let mut resized = None;
 
@@ -265,13 +246,16 @@ impl SessionInput {
                 break;
             }
             match source.readiness()? {
-                sys::PollReadiness::Ready => match source.read(&mut buffer)? {
+                sys::PollReadiness::Ready => match source
+                    .read(&mut buffer)
+                    .map_err(EarlyEnd::from_client_error)?
+                {
                     sys::StdinRead::Bytes(count) => {
                         if let Some(size) = self.feed(&buffer[..count]) {
                             resized = Some(size);
                         }
                     }
-                    sys::StdinRead::Eof => return Ok(Some(SessionEvent::Disconnected)),
+                    sys::StdinRead::Eof => return Err(EarlyEnd::ViewerLeft),
                     sys::StdinRead::Interrupted => break,
                 },
                 sys::PollReadiness::Timeout | sys::PollReadiness::Interrupted => break,
@@ -279,9 +263,9 @@ impl SessionInput {
         }
 
         if self.quit_requested {
-            return Ok(Some(SessionEvent::Quit));
+            return Err(EarlyEnd::ViewerLeft);
         }
-        Ok(resized.map(SessionEvent::Resize))
+        Ok(resized)
     }
 }
 
@@ -708,48 +692,25 @@ impl TelnetNegotiation {
     }
 }
 
-pub(crate) fn negotiate_telnet(out: &mut impl Write) -> io::Result<TelnetSession> {
-    // Telnet mode is normally handed a connected socket (socket activation,
-    // inetd). When stdout is something else, e.g. a file in the smoke tests,
-    // there is no send timeout to arm and writes behave as before.
-    let _ = sys::set_stdout_send_timeout(WRITE_STALL_TIMEOUT);
-
-    let mut input = TimeoutReader::new();
-    negotiate_telnet_with_source(out, &mut input)
-}
-
-/// Whether `error` is a blocking write that ran into the send timeout (or the
-/// transport's own timeout): the client is unreachable or has stopped reading.
-pub(crate) fn is_write_stall(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-    )
-}
-
-/// Call before tearing a session down on `error`. After a stalled write
-/// nothing more will reach this client, so let the terminal restore and the
-/// final stdout flush fail at once instead of each waiting out another full
-/// stall timeout.
-pub(crate) fn stop_waiting_for_stalled_client(error: &io::Error) {
-    if is_write_stall(error) {
-        let _ = sys::set_stdout_send_timeout(ABANDONED_WRITE_TIMEOUT);
-    }
+pub(crate) fn negotiate_telnet(output: &mut Output) -> Result<TelnetSession, EarlyEnd> {
+    negotiate_telnet_with_source(|bytes| output.send(bytes), &mut TimeoutReader::new())
 }
 
 fn negotiate_telnet_with_source(
-    out: &mut impl Write,
+    mut send: impl FnMut(&[u8]) -> Result<(), EarlyEnd>,
     input: &mut impl ByteSource,
-) -> io::Result<TelnetSession> {
+) -> Result<TelnetSession, EarlyEnd> {
     let mut negotiation = TelnetNegotiation::new();
-    out.write_all(&negotiation.initial_output())?;
-    out.flush()?;
+    send(&negotiation.initial_output())?;
 
     let mut session_input = SessionInput::new();
     let mut deadline = Instant::now() + Duration::from_secs(1);
 
     while !negotiation.is_complete() {
-        let Some(byte) = input.read_byte(deadline)? else {
+        let Some(byte) = input
+            .read_byte(deadline)
+            .map_err(EarlyEnd::from_client_error)?
+        else {
             break;
         };
 
@@ -759,8 +720,7 @@ fn negotiate_telnet_with_source(
         let step = negotiation.handle_event(event);
 
         if !step.output.is_empty() {
-            out.write_all(&step.output)?;
-            out.flush()?;
+            send(&step.output)?;
         }
         // Only newly learned information earns more time. Repeating one valid
         // subnegotiation while withholding the other cannot keep the session
@@ -859,6 +819,28 @@ mod tests {
             let buffered = self.bytes[self.position..].to_vec();
             self.position = self.bytes.len();
             buffered
+        }
+    }
+
+    /// Negotiates with a scripted client and returns what was sent to it, too.
+    fn negotiate(input: &mut ScriptedByteSource) -> (TelnetSession, Vec<u8>) {
+        let mut output = Vec::new();
+        let send = |bytes: &[u8]| {
+            output.extend_from_slice(bytes);
+            Ok(())
+        };
+        let session = negotiate_telnet_with_source(send, input).unwrap();
+        (session, output)
+    }
+
+    fn has_left<T>(result: Result<T, EarlyEnd>) -> bool {
+        matches!(result, Err(EarlyEnd::ViewerLeft))
+    }
+
+    fn failure<T>(result: Result<T, EarlyEnd>) -> io::Error {
+        match result {
+            Err(EarlyEnd::Failed(error)) => error,
+            _ => panic!("expected a failure"),
         }
     }
 
@@ -1269,11 +1251,8 @@ mod tests {
             IAC,
             command(TelnetCommand::Se),
         ]);
-        let mut output = Vec::new();
 
-        let info = negotiate_telnet_with_source(&mut output, &mut input)
-            .unwrap()
-            .info;
+        let (TelnetSession { info, .. }, output) = negotiate(&mut input);
 
         assert_eq!(info.term.as_deref(), Some("xterm"));
         assert_eq!(info.size, Some(TerminalSize::new(100, 40)));
@@ -1291,11 +1270,8 @@ mod tests {
     #[test]
     fn negotiate_telnet_stops_when_scripted_input_ends() {
         let mut input = ScriptedByteSource::new(Vec::new());
-        let mut output = Vec::new();
 
-        let info = negotiate_telnet_with_source(&mut output, &mut input)
-            .unwrap()
-            .info;
+        let (TelnetSession { info, .. }, output) = negotiate(&mut input);
 
         assert_eq!(info, TelnetInfo::default());
         assert!(contains(
@@ -1313,9 +1289,8 @@ mod tests {
         let mut script = scripted_handshake(80, 24);
         script.extend(naws(40, 12));
         let mut input = ScriptedByteSource::new(script);
-        let mut output = Vec::new();
 
-        let session = negotiate_telnet_with_source(&mut output, &mut input).unwrap();
+        let (session, _) = negotiate(&mut input);
 
         assert_eq!(session.info.term.as_deref(), Some("xterm"));
         assert_eq!(session.info.size, Some(TerminalSize::new(40, 12)));
@@ -1326,9 +1301,8 @@ mod tests {
         let mut script = scripted_handshake(80, 24);
         script.extend(naws(MAX_NAWS_WIDTH + 1, 24));
         let mut input = ScriptedByteSource::new(script);
-        let mut output = Vec::new();
 
-        let session = negotiate_telnet_with_source(&mut output, &mut input).unwrap();
+        let (session, _) = negotiate(&mut input);
 
         assert_eq!(session.info.size, Some(TerminalSize::new(80, 24)));
     }
@@ -1340,9 +1314,8 @@ mod tests {
         let mut script = scripted_handshake(80, 24);
         script.extend_from_slice(read_ahead);
         let mut input = ScriptedByteSource::new(script);
-        let mut output = Vec::new();
 
-        let mut session = negotiate_telnet_with_source(&mut output, &mut input).unwrap();
+        let (mut session, _) = negotiate(&mut input);
 
         assert_eq!(session.info.size, Some(TerminalSize::new(80, 24)));
         assert_eq!(session.input.feed(later), Some(TerminalSize::new(40, 12)));
@@ -1409,7 +1382,7 @@ mod tests {
         let mut source = ScriptedSessionSource::new(vec![Err(expected)], Vec::new());
         let mut input = SessionInput::new();
 
-        let error = input.poll_with_source(&mut source).unwrap_err();
+        let error = failure(input.poll_with_source(&mut source));
 
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(error.to_string(), "readiness sentinel");
@@ -1425,7 +1398,7 @@ mod tests {
         );
         let mut input = SessionInput::new();
 
-        let error = input.poll_with_source(&mut source).unwrap_err();
+        let error = failure(input.poll_with_source(&mut source));
 
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(error.to_string(), "read sentinel");
@@ -1433,18 +1406,17 @@ mod tests {
     }
 
     #[test]
-    fn session_poll_reports_eof_as_disconnect() {
-        let mut source = ScriptedSessionSource::new(
-            vec![Ok(sys::PollReadiness::Ready)],
-            vec![ScriptedSessionRead::Eof],
-        );
-        let mut input = SessionInput::new();
+    fn a_client_that_hangs_up_or_vanishes_has_left() {
+        for read in [
+            ScriptedSessionRead::Eof,
+            ScriptedSessionRead::Error(io::ErrorKind::ConnectionReset.into()),
+        ] {
+            let mut source =
+                ScriptedSessionSource::new(vec![Ok(sys::PollReadiness::Ready)], vec![read]);
 
-        assert_eq!(
-            input.poll_with_source(&mut source).unwrap(),
-            Some(SessionEvent::Disconnected)
-        );
-        assert_eq!(source.read_calls, 1);
+            assert!(has_left(SessionInput::new().poll_with_source(&mut source)));
+            assert_eq!(source.read_calls, 1);
+        }
     }
 
     #[test]
@@ -1485,7 +1457,7 @@ mod tests {
 
         assert_eq!(
             input.poll_with_source(&mut source).unwrap(),
-            Some(SessionEvent::Resize(TerminalSize::new(80, 24)))
+            Some(TerminalSize::new(80, 24))
         );
         assert_eq!(source.read_calls, 1);
     }
@@ -1547,7 +1519,10 @@ mod tests {
         );
     }
 
-    fn poll_with_input(input: &mut SessionInput, bytes: Vec<u8>) -> Option<SessionEvent> {
+    fn poll_with_input(
+        input: &mut SessionInput,
+        bytes: Vec<u8>,
+    ) -> Result<Option<TerminalSize>, EarlyEnd> {
         let mut source = ScriptedSessionSource::new(
             vec![
                 Ok(sys::PollReadiness::Ready),
@@ -1555,7 +1530,7 @@ mod tests {
             ],
             vec![ScriptedSessionRead::Bytes(bytes)],
         );
-        input.poll_with_source(&mut source).unwrap()
+        input.poll_with_source(&mut source)
     }
 
     #[test]
@@ -1567,9 +1542,8 @@ mod tests {
             vec![IAC, command(TelnetCommand::Ip)],
             b"other keys first, then q".to_vec(),
         ] {
-            assert_eq!(
-                poll_with_input(&mut SessionInput::new(), bytes.clone()),
-                Some(SessionEvent::Quit),
+            assert!(
+                has_left(poll_with_input(&mut SessionInput::new(), bytes.clone())),
                 "{bytes:?} did not end the session"
             );
         }
@@ -1588,7 +1562,7 @@ mod tests {
             vec![IAC, 246],
         ] {
             assert_eq!(
-                poll_with_input(&mut SessionInput::new(), bytes.clone()),
+                poll_with_input(&mut SessionInput::new(), bytes.clone()).unwrap(),
                 None,
                 "{bytes:?} ended the session"
             );
@@ -1608,25 +1582,26 @@ mod tests {
         ];
         ttype.extend_from_slice(b"qansi");
         ttype.extend_from_slice(&[IAC, command(TelnetCommand::Se)]);
-        assert_eq!(poll_with_input(&mut input, ttype), None);
+        assert_eq!(poll_with_input(&mut input, ttype).unwrap(), None);
 
         // Option numbers 113 ('q') and 3 (the Ctrl-C byte, and SGA).
         assert_eq!(
-            poll_with_input(&mut input, vec![IAC, command(TelnetCommand::Will), b'q']),
+            poll_with_input(&mut input, vec![IAC, command(TelnetCommand::Will), b'q']).unwrap(),
             None
         );
         assert_eq!(
             poll_with_input(
                 &mut input,
                 option_command(TelnetCommand::Do, TelnetOption::SGA).to_vec()
-            ),
+            )
+            .unwrap(),
             None
         );
 
         // A window 113 columns wide and 3 rows high is a resize, nothing more.
         assert_eq!(
-            poll_with_input(&mut input, naws(u16::from(b'q'), 3)),
-            Some(SessionEvent::Resize(TerminalSize::new(u16::from(b'q'), 3)))
+            poll_with_input(&mut input, naws(u16::from(b'q'), 3)).unwrap(),
+            Some(TerminalSize::new(u16::from(b'q'), 3))
         );
     }
 
@@ -1643,10 +1618,7 @@ mod tests {
         );
         let mut input = SessionInput::new();
 
-        assert_eq!(
-            input.poll_with_source(&mut source).unwrap(),
-            Some(SessionEvent::Quit)
-        );
+        assert!(has_left(input.poll_with_source(&mut source)));
         assert_eq!(source.read_calls, 1);
     }
 
@@ -1661,15 +1633,11 @@ mod tests {
 
         for script in [typed_early, typed_late] {
             let mut input = ScriptedByteSource::new(script);
-            let mut output = Vec::new();
-            let mut session = negotiate_telnet_with_source(&mut output, &mut input).unwrap();
+            let (mut session, _) = negotiate(&mut input);
             let mut idle = ScriptedSessionSource::new(Vec::new(), Vec::new());
 
             assert_eq!(session.info.size, Some(TerminalSize::new(80, 24)));
-            assert_eq!(
-                session.input.poll_with_source(&mut idle).unwrap(),
-                Some(SessionEvent::Quit)
-            );
+            assert!(has_left(session.input.poll_with_source(&mut idle)));
             assert_eq!(idle.read_calls, 0);
         }
     }
@@ -1758,8 +1726,7 @@ mod tests {
             }
 
             let mut input = ScriptedByteSource::new(bytes.clone());
-            let mut output = Vec::new();
-            negotiate_telnet_with_source(&mut output, &mut input).unwrap();
+            negotiate(&mut input);
 
             assert_eq!(parser_events(bytes), parser_events(bytes));
         }

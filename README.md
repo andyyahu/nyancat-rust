@@ -173,6 +173,7 @@ scripts/release_archive.sh
 - `src/render/` - The pictures, what the terminal still needs of them, palettes, the frame clock, and benchmark accounting
 - `src/telnet.rs` - Telnet negotiation
 - `src/terminal.rs` - Terminal size and type detection
+- `src/output.rs` - Everything written to stdout, and what a failed write means
 - `src/runtime.rs` - Exit and signal handling
 - `src/sys.rs` - Unix FFI bindings
 - `scripts/` - Release verification, PTY smokes, and benchmark helpers

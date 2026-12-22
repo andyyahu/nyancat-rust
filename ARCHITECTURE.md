@@ -37,7 +37,7 @@ Upstream is where the cat came from. It is not a reference for behavior here. A 
 
 ## Startup
 
-`main.rs` owns process orchestration and should stay thin; new behavior usually belongs in the module that owns the domain. Its order matters in two places. Telnet negotiation runs before `runtime::TerminalSession` exists, while nothing on the terminal has been changed that would need restoring. Benchmark reports and runtime errors are printed only after the session has restored the terminal, so they do not vanish with the alternate screen.
+`main.rs` owns process orchestration and should stay thin; new behavior usually belongs in the module that owns the domain. Its order matters in two places. Telnet negotiation runs before `runtime::TerminalSession` exists, while nothing on the terminal has been changed that would need restoring. Benchmark reports and runtime errors are printed after `play` returns. The session is over by then and the terminal restored, so they do not vanish with the alternate screen.
 
 ## Module Boundaries
 
@@ -46,8 +46,8 @@ Upstream is where the cat came from. It is not a reference for behavior here. A 
 | `animation.rs` | Raw frame data, frame dimensions, `FrameSymbol`, and frame symbol accessors. |
 | `cli.rs` | `Config`, crop option types, CLI actions, CLI errors, and option parsing. |
 | `terminal.rs` | Positive terminal size type, terminal size detection adapter, and terminal type classification. |
-| `telnet.rs` | Telnet parser, negotiation state, byte-source abstraction, negotiated terminal metadata, mid-session input draining (`SessionInput`), and the write stall timeout policy. |
-| `render.rs` | Render orchestration, `RenderState`, turning pictures and changes into escape sequences (`Renderer`), the counter, intro output, and `RunOutcome`. |
+| `telnet.rs` | Telnet parser, negotiation state, byte-source abstraction, negotiated terminal metadata, and mid-session input draining (`SessionInput`). |
+| `render.rs` | Render orchestration, `RenderState`, turning pictures and changes into escape sequences (`Renderer`), the counter, and intro output. |
 | `render/picture.rs` | What the animation looks like, without any terminal: which symbol each cell of each picture shows, and which cells change between two of them. |
 | `render/reel.rs` | What the terminal already shows and what it needs next: the precomputed updates, and when a complete picture is due instead. |
 | `render/palette.rs` | Terminal-specific palette tables and O(1) lookup of the bytes for a symbol. |
@@ -55,6 +55,7 @@ Upstream is where the cat came from. It is not a reference for behavior here. A 
 | `render/render_loop.rs` | The clock: which tick is due, sleeping until the next one, and frame-limit tracking. |
 | `render/benchmark.rs` | Benchmark frame accounting and stable report formatting. |
 | `render/screen.rs` | Test only: reads rendered bytes back into cells and colors, for the animation baseline and for comparing updates with complete pictures. |
+| `output.rs` | Everything that is written to stdout: one unbuffered write per call, how long to wait for a telnet client that stopped reading, and what a failed write means (`EarlyEnd`). |
 | `runtime.rs` | Terminal restore sequences, signal handlers, resize flag, and session RAII guard. |
 | `sys.rs` | Everything that differs between platforms: the platform number table, Unix FFI declarations, and safe wrappers for signals, typed poll/read outcomes, write, ioctl, the stdout send timeout, and `_exit`. |
 | `main.rs` | Process-level composition and exit-code decisions. |
@@ -65,13 +66,13 @@ CLI arguments become `cli::Config`. `main.rs` combines `Config`, terminal metada
 
 - `render::Palette`
 - `render::RenderState`
-- `render::run(config, state, palette)`
+- `render::run(config, state, palette, telnet_input, session)`
 
 `render::run` repeatedly:
 
 1. Takes over a new terminal size after a resize signal (local SIGWINCH) or, in telnet mode, after a NAWS update drained from the client between frames.
 2. Asks `Reel::draw` for the bytes that bring the terminal to the picture of the current tick, in a reusable `render::frame_buffer::FrameBuffer`.
-3. Writes them with one system call, or returns `RunOutcome` after the last frame.
+3. Writes them with one system call. After the last frame it returns.
 4. Lets `RenderLoop` sleep until the next tick is due. Tick `n` belongs to the moment `n * delay` after the start; after a stall the tick is the one the clock has reached.
 
 `Reel` draws in one of two ways:
@@ -117,13 +118,13 @@ Telnet support is intentionally synchronous:
 - `SessionInput` drains client bytes between frames after negotiation: bounded mid-session NAWS updates reflow the animation (with the same one-shot screen clear as a local resize), EOF ends the session cleanly, and genuine poll/read failures propagate as I/O errors. Reads are capped per frame so a flooding client cannot starve rendering.
 - `SessionInput` also lets the user leave from the keyboard: `q`, `Q`, Ctrl-C (sent as a plain `0x03` byte by a client in character mode) or a telnet Interrupt Process command ends the run like a reached frame limit, so the terminal is restored before the connection closes. Only plain data bytes count as keys; the same values inside commands, options, and subnegotiation payloads do not. A key seen during negotiation is remembered and acted on at the first drain, which also means a key pressed during the intro takes effect once the countdown ends. This exit exists because it is the only one the server can clean up after: when the user closes the connection in their own client (`^]quit`), the restore sequence cannot be delivered and their terminal stays on the alternate screen with the cursor hidden.
 
-Writes are bounded as well. When stdout is a socket, telnet startup arms a 30-second send timeout on it (`SO_SNDTIMEO`, set through std in `sys.rs`). A client that stays connected but accepts no bytes for that long makes the pending write fail; the session then ends as a clean disconnect and frees its slot in the supervisor's connection budget instead of blocking in `write` indefinitely. The clock only runs while a write is waiting, so a slow client that still drains is unaffected, and any partial progress restarts it. When stdout is not a socket there is nothing to arm and writes block as before.
+Writes are bounded as well. When stdout is a socket, `Output` arms a 30-second send timeout on it (`SO_SNDTIMEO`, set through std in `sys.rs`) and makes it block, in case the supervisor used it without. A client that stays connected but accepts no bytes for that long makes the pending write fail; the session then ends as a clean disconnect and frees its slot in the supervisor's connection budget instead of blocking in `write` indefinitely. `Output` remembers that and sends this client nothing more, which would only wait out the timeout again. The clock only runs while a write is waiting, so a slow client that still drains is unaffected, and any partial progress restarts it. When stdout is not a socket there is nothing to arm and writes block as before.
 
 Do not introduce async unless the deployment model changes. The current tool speaks telnet over stdin/stdout for socket activation, inetd, or similar supervisors.
 
 ## Error Policy
 
-Use `io::Result` where the domain is already I/O-bound. Add an app-level error enum only if errors need shared semantics across runtime, telnet, rendering, and CLI boundaries.
+Use `io::Result` where the domain is already I/O-bound. The one meaning that all modules share is why the output ends early, `output::EarlyEnd`: the viewer left, or something failed. It is decided where the error happens, because only there it is known what was being done and for whom. `main.rs` turns it into the exit status without looking at error kinds. Do not grow it into an app-level error type.
 
 Current process policy:
 

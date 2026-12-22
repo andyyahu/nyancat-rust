@@ -277,10 +277,10 @@ fn stdout_writable_within(timeout: PollTimeout) -> bool {
     rc > 0 && (fds.revents & POLLOUT) != 0
 }
 
-/// Bounds how long a blocking write to the socket behind stdout may wait for
-/// the peer to accept more bytes. Once the wait exceeds `timeout` the write
-/// fails with `WouldBlock` instead of sleeping until the peer drains. Fails
-/// (typically `ENOTSOCK`) when stdout is not a socket.
+/// Bounds how long a write to the socket behind stdout may wait for the peer
+/// to accept more bytes. Once the wait exceeds `timeout` the write fails with
+/// `WouldBlock` instead of sleeping until the peer drains. Fails (typically
+/// `ENOTSOCK`) when stdout is not a socket.
 pub fn set_stdout_send_timeout(timeout: Duration) -> io::Result<()> {
     set_send_timeout(io::stdout().as_fd(), timeout)
 }
@@ -292,7 +292,10 @@ fn set_send_timeout(fd: BorrowedFd<'_>, timeout: Duration) -> io::Result<()> {
     // timeval layout out of this file; `TcpStream` is only the handle type,
     // and the option applies to any socket family.
     let socket = TcpStream::from(fd.try_clone_to_owned()?);
-    socket.set_write_timeout(Some(timeout))
+    socket.set_write_timeout(Some(timeout))?;
+    // On a socket that its previous owner used without blocking, the first
+    // full buffer would look like a timeout that has run out.
+    socket.set_nonblocking(false)
 }
 
 /// Restores the default action and queues the signal again. The caller must
@@ -337,7 +340,9 @@ mod tests {
     #[test]
     fn send_timeout_fails_writes_to_a_peer_that_never_reads() {
         let (mut writer, _unread_peer) = UnixStream::pair().unwrap();
-        set_send_timeout(writer.as_fd(), Duration::from_millis(50)).unwrap();
+        writer.set_nonblocking(true).unwrap();
+        let timeout = Duration::from_millis(50);
+        set_send_timeout(writer.as_fd(), timeout).unwrap();
 
         let started = Instant::now();
         let chunk = [0u8; 16 * 1024];
@@ -352,6 +357,7 @@ mod tests {
         };
 
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(started.elapsed() >= timeout);
     }
 
     #[test]
