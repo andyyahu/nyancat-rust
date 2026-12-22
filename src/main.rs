@@ -115,7 +115,7 @@ fn play(mut config: Config) -> Result<Option<BenchmarkReport>, EarlyEnd> {
     }
 
     let palette = Palette::new(terminal_type);
-    let state = RenderState::new(&config, terminal_size);
+    let state = RenderState::new(&config, &palette, terminal_size);
     let mut session = TerminalSession::enter(output, Loan::new(&config))?;
     run(&config, state, &palette, viewer, &mut session)
 }

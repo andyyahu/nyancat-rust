@@ -33,14 +33,14 @@ pub(crate) struct RenderState {
 }
 
 impl RenderState {
-    pub(crate) fn new(config: &Config, terminal_size: TerminalSize) -> Self {
+    pub(crate) fn new(config: &Config, palette: &Palette, terminal_size: TerminalSize) -> Self {
         let Crop { rows, cols } = config.crop;
+        let cell_width = palette.cell_width as i32;
         Self {
             terminal_size,
             // The line below the picture belongs to the counter.
             rows: rows.resolve(FRAME_HEIGHT, terminal_size.height() - 1),
-            // A cell is two columns wide.
-            cols: cols.resolve(FRAME_WIDTH, terminal_size.width() / 2),
+            cols: cols.resolve(FRAME_WIDTH, terminal_size.width() / cell_width),
         }
     }
 }
@@ -377,8 +377,8 @@ mod tests {
         terminal_size: TerminalSize,
         elapsed_seconds: u64,
     ) -> Vec<u8> {
-        let state = RenderState::new(config, terminal_size);
         let palette = Palette::new(terminal_type);
+        let state = RenderState::new(config, &palette, terminal_size);
         let renderer = Renderer::new(config, &palette);
         let mut out = FrameBuffer::with_capacity(32 * 1024);
 
@@ -417,7 +417,6 @@ mod tests {
             show_counter: false,
             ..Config::default()
         };
-        let state = RenderState::new(&config, TerminalSize::new(SIZE.0, SIZE.1));
         let mut description = format!(
             "default delay {} ms\nscreen {}x{}\n",
             config.delay.as_millis(),
@@ -427,6 +426,7 @@ mod tests {
 
         for &terminal_type in PALETTES {
             let palette = Palette::new(terminal_type);
+            let state = RenderState::new(&config, &palette, TerminalSize::new(SIZE.0, SIZE.1));
             let renderer = Renderer::new(&config, &palette);
             let frames: Vec<Vec<u8>> = (0..frame_count())
                 .map(|frame_index| {
@@ -525,6 +525,25 @@ mod tests {
         assert!(bytes_contain(&out, b"@"));
         assert!(bytes_contain(&out, b"#"));
         assert!(!bytes_contain(&out, b"\x1b["));
+    }
+
+    /// The palette for a real VT100 has one character per cell, not two.
+    #[test]
+    fn a_vt100_screen_is_filled_from_edge_to_edge() {
+        let config = Config {
+            show_counter: false,
+            ..Config::default()
+        };
+        let out = render_test_frame_for_terminal(
+            &config,
+            TerminalType::Vt100Ascii,
+            TerminalSize::new(40, 24),
+            0,
+        );
+
+        let rows: Vec<&[u8]> = out.trim_ascii_end().split(|&byte| byte == b'\n').collect();
+        assert_eq!(rows.len(), 23);
+        assert!(rows.iter().all(|row| row.len() == 40));
     }
 
     #[test]

@@ -43,7 +43,7 @@ impl<'a> Reel<'a> {
     }
 
     pub(super) fn resize(&mut self, size: TerminalSize) {
-        self.state = RenderState::new(self.renderer.config, size);
+        self.state = RenderState::new(self.renderer.config, self.renderer.palette, size);
         self.updates = None;
         self.shown = None;
     }
@@ -161,7 +161,7 @@ mod tests {
                 size,
                 reel: Reel::new(
                     Renderer::new(config, palette),
-                    RenderState::new(config, size),
+                    RenderState::new(config, palette, size),
                 ),
                 screen: blank(size),
             }
@@ -181,7 +181,7 @@ mod tests {
             out.push_frame_prefix(true);
             Renderer::new(self.config, self.palette).render_frame(
                 &mut out,
-                &RenderState::new(self.config, self.size),
+                &RenderState::new(self.config, self.palette, self.size),
                 (tick % frame_count() as u64) as usize,
                 seconds(tick),
             );
@@ -265,7 +265,7 @@ mod tests {
             let size = TerminalSize::new(80, 24);
             let mut reel = Reel::new(
                 Renderer::new(&config, &palette),
-                RenderState::new(&config, size),
+                RenderState::new(&config, &palette, size),
             );
 
             for tick in [0, 1, 2, 4, 30] {
@@ -352,7 +352,7 @@ mod tests {
             let size = TerminalSize::new(80, 24);
             let mut reel = Reel::new(
                 Renderer::new(&config, &palette),
-                RenderState::new(&config, size),
+                RenderState::new(&config, &palette, size),
             );
 
             for tick in 0..14 {
@@ -362,7 +362,7 @@ mod tests {
                 complete.push_frame_prefix(config.clear_screen);
                 Renderer::new(&config, &palette).render_frame(
                     &mut complete,
-                    &RenderState::new(&config, size),
+                    &RenderState::new(&config, &palette, size),
                     (tick % frame_count() as u64) as usize,
                     0,
                 );
