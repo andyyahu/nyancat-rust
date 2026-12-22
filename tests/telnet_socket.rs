@@ -329,6 +329,15 @@ fn mid_session_naws_reflows_over_tcp() -> io::Result<()> {
         row_counts.contains(&9),
         "40x10 NAWS update did not reflow a later frame: {row_counts:?}"
     );
+    // With --no-clear the old picture goes first, and the new one makes room
+    // for itself where it started.
+    let mut fresh_start = b"\x1b[u\x1b[0m\x1b[J".to_vec();
+    fresh_start.extend(TELNET_NEWLINE.repeat(9));
+    fresh_start.extend(b"\x1b[9A\x1b[s");
+    assert!(
+        contains(&output, &fresh_start),
+        "the resized picture was drawn over the old one"
+    );
 
     Ok(())
 }

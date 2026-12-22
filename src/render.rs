@@ -299,19 +299,11 @@ pub(crate) fn run(
     let mut buffer = FrameBuffer::with_capacity(32 * 1024);
     let mut render_loop = RenderLoop::new(config.delay);
     let mut benchmark = config.benchmark.then(BenchmarkTracker::new);
-    let mut resized = None;
 
+    if !config.clear_screen {
+        buffer.push_room(config.telnet, reel.lines());
+    }
     loop {
-        buffer.clear();
-        if let Some(canvas) = resized {
-            reel.resize(canvas);
-            if config.clear_screen {
-                // The previous frame was drawn for the old terminal size. Clear
-                // the screen so a now-narrower (or shorter) frame cannot leave
-                // stale cells along the right edge or below the animation.
-                buffer.push_bytes(b"\x1b[0m\x1b[2J");
-            }
-        }
         reel.draw(
             &mut buffer,
             render_loop.tick(),
@@ -328,9 +320,20 @@ pub(crate) fn run(
 
         render_loop.wait_for_next_tick();
 
+        buffer.clear();
         // Placed after the frame limit check so finite runs (smoke tests,
         // goldens) never depend on what a telnet client sends.
-        resized = viewer.poll_resize()?;
+        if let Some(canvas) = viewer.poll_resize()? {
+            reel.resize(canvas);
+            // The last picture was drawn for the old size. What a narrower or
+            // shorter one does not cover would stay.
+            if config.clear_screen {
+                buffer.push_bytes(b"\x1b[0m\x1b[2J");
+            } else {
+                buffer.push_bytes(b"\x1b[u\x1b[0m\x1b[J");
+                buffer.push_room(config.telnet, reel.lines());
+            }
+        }
     }
 }
 
@@ -344,6 +347,9 @@ fn show_intro(
 
     let text = intro_text(palette.has_color());
     let mut buffer = FrameBuffer::with_capacity(1024);
+    if !config.clear_screen {
+        buffer.push_room(config.telnet, text.lines().count() + 1);
+    }
     for count in (1..=COUNTDOWN).rev() {
         push_intro(&mut buffer, config.telnet, &text, count);
         session.send(buffer.as_bytes())?;
@@ -353,9 +359,7 @@ fn show_intro(
         buffer.push_frame_prefix(config.clear_screen);
     }
 
-    if config.clear_screen {
-        buffer.push_bytes(b"\x1b[2J");
-    }
+    buffer.push_bytes(b"\x1b[J");
     session.send(buffer.as_bytes())
 }
 

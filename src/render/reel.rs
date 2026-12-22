@@ -42,6 +42,11 @@ impl<'a> Reel<'a> {
         }
     }
 
+    /// How many lines a picture takes, not counting the one it ends on.
+    pub(super) fn lines(&self) -> usize {
+        self.state.rows.len()
+    }
+
     pub(super) fn resize(&mut self, canvas: Canvas) {
         self.state = RenderState::new(self.renderer.config, self.renderer.palette, canvas);
         self.updates = None;

@@ -219,6 +219,55 @@ fn non_utf8_arguments_are_reported_as_cli_errors() -> io::Result<()> {
     Ok(())
 }
 
+/// How far `output` scrolls a terminal of `height` lines whose cursor is on the
+/// last one, as it is in a shell that has been used for a while.
+fn lines_scrolled(output: &str, height: usize) -> usize {
+    let (mut line, mut saved, mut scrolled) = (height, 0, 0);
+    let mut rest = output;
+    while let Some(start) = rest.find(['\n', '\x1b']) {
+        rest = &rest[start..];
+        if let Some(after) = rest.strip_prefix('\n') {
+            rest = after;
+            scrolled += usize::from(line == height);
+            line = height.min(line + 1);
+            continue;
+        }
+
+        let sequence = rest.strip_prefix("\x1b[").expect("a control sequence");
+        let end = sequence
+            .find(|byte: char| byte.is_ascii_alphabetic())
+            .expect("the end of the control sequence");
+        match &sequence[end..=end] {
+            "s" => saved = line,
+            "u" => line = saved,
+            "A" => line -= sequence[..end].parse::<usize>().unwrap(),
+            "m" | "K" | "J" => {}
+            other => panic!("unexpected sequence ending in {other}"),
+        }
+        rest = &sequence[end + 1..];
+    }
+    scrolled
+}
+
+#[test]
+fn a_picture_at_the_cursor_scrolls_once_and_then_stays_in_place() -> io::Result<()> {
+    for intro in [false, true] {
+        let output = nyancat()
+            .args(["--no-clear", "--no-title", "--frames", "5", "--delay", "10"])
+            .args(intro.then_some("--intro"))
+            .env("TERM", "xterm-256color")
+            .stdin(Stdio::null())
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.matches("You have nyaned for").count(), 5);
+
+        // The picture needs 23 lines above the counter's. Leaving takes one more.
+        assert_eq!(lines_scrolled(&stdout, 24), 24, "with an intro: {intro}");
+    }
+
+    Ok(())
+}
+
 #[test]
 fn no_color_holds_for_the_intro_as_well() -> io::Result<()> {
     let output = nyancat()
