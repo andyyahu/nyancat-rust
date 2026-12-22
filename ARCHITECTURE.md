@@ -18,7 +18,7 @@ Three things the original does stay, because they are right and not because they
 
 ## Yardstick
 
-Upstream is where the cat came from. It is not a reference for behavior here. A behavior is right when all three answers are yes:
+Upstream is where the cat came from. It is not a reference for behavior here, only for [what a cat costs](#against-the-original). A behavior is right when all three answers are yes:
 
 1. Is it recognizably that cat at a glance?
 2. Is the terminal intact after leaving?
@@ -155,7 +155,7 @@ Current process policy:
 - **Smooth:** frames appear on time, and a frame reaches the terminal in one write.
 - **Small:** little memory, few wakeups, few bytes sent. This counts as much as speed, because the program spends its life running next to something else.
 
-A change is measured before it is called faster, and a change that was not meant to affect speed is measured as well, because that is where drift comes from. This section is the only place that says how and the only place that keeps the record.
+A change is measured before it is called faster, and a change that was not meant to affect speed is measured as well, because that is where drift comes from. This section is the only place that says how and the only place that keeps the record; `README.md` quotes from it.
 
 `scripts/benchmark_callgrind.sh 1000` counts instructions. Repeated runs agree to within a few hundred out of forty million, whatever else the machine is doing, so it is the first thing to compare. Run it before and after every change to the render or output path and before every release, quote both numbers in the commit message, and add a row below when they move.
 
@@ -188,6 +188,45 @@ A session in xterm-256color at the default pace, release build, `5b56aa4` and `c
 | Small | Bytes per frame, average | 4,179 | 1,695 | 12,888 | 3,094 |
 | Small | Bytes per frame, largest | 4,313 | 2,448 | 13,064 | 4,197 |
 | Small | Anonymous memory | 104 kB | 128 kB | 112 kB | 152 kB |
+
+### Against The Original
+
+The record so far compares this program with itself. That shows drift, but not what the design is worth. The original C version no longer changes, so the distance to it does show that.
+
+`scripts/compare_original.py` builds its last release, 1.5.2, from this repository's own history and plays it and ours at the same time, each in a PTY of the same size. It takes about a minute. Run it when a number of ours in the table below moves. The original is a baseline for cost and nothing else: what the cat and the terminal should do is decided by the [Yardstick](#yardstick), and the gate does not run this.
+
+Measured on 2026-12-22: a session in xterm-256color at the default pace, `5574f6f` as released, the original built with gcc 13.3 and `-O2`, which its Makefile leaves out, and stripped like ours. Medians of five rounds; the CPU times swing by about a fifth from one round to the next.
+
+| Goal | Measurement | 80x24 original | ours | 200x50 original | ours |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| Fast | Instructions per frame | 603,782 | 861 | 2,972,482 | 1,020 |
+| Fast | Instructions before that, once | 291,695 | 911,005 | 291,157 | 2,110,361 |
+| Fast | CPU time per frame, kernel included | 223 µs | 71 µs | 862 µs | 72 µs |
+| Steady | Behind schedule after 150 frames | 55.7 ms | 0.2 ms | 154.7 ms | 0.3 ms |
+| Smooth | Writes per frame | 23 | 1 | 49 | 1 |
+| Smooth | Terminal reads per frame | 1.9 | 1.0 | 18.1 | 1.0 |
+| Small | Bytes per frame, average | 4,110 | 1,695 | 12,741 | 3,094 |
+| Small | Bytes per frame, largest | 4,244 | 2,448 | 12,917 | 4,197 |
+| Small | Anonymous memory | 132 kB | 132 kB | 132 kB | 156 kB |
+| Small | Program file | 62 kB | 545 kB | | |
+
+Four decisions make the difference. Each was measured alone at 80x24, either in a throwaway copy of the original with only that changed, or between two commits of ours.
+
+- **What is known in advance is worked out once.** The original draws every picture as if it had never been seen. But there are only twelve, and they do not change, so what differs between them can be known before it is needed, and only that has to travel. When we took this step (`55c3ace`), a frame went from 39,315 instructions to 904 and from 4,179 bytes to 1,695. All of the saved bytes come from here: a complete picture of ours is no smaller than one of the original.
+- **A frame is bytes to copy, not text to format.** The original calls `printf` for each of the 920 cells, and each call reads a format string to find out that there is nothing to format. With `fputs` in its place, the original needs 229,634 instructions instead of 603,794; with the cells copied into a buffer of its own, 55,163.
+- **A frame is one thing and leaves in one piece.** The original leaves the writing to stdio, which sends a terminal every row by itself. The counter has no line end, so it stays behind and arrives with the next picture. Collecting the frame and writing it once takes the original from 23 writes to 1 and from 228 to 140 µs of CPU time.
+- **The clock sets the pace, not the loop.** The original sleeps for 90 ms after every frame, so the time the frame took and every late wake-up push back all that follows. Sleeping until the moment the next frame is due takes it from 52 ms behind after 150 frames to less than 1 ms.
+
+There is little left to gain. A program that does nothing but wake up every 90 ms and write 1,695 bytes takes 45 to 65 µs of CPU time per frame, measured the same way, and ours 55 to 75.
+
+It is not the language that does this. The last three were measured in C, and with a buffer of its own the original comes close to the 47,112 instructions a frame of ours took before this work (`5b56aa4`). The first was only measured here, but nothing about it needs Rust either.
+
+The original is ahead in these:
+
+- **Program file.** Ours is nine times as large. Built the way ours is, static with musl, the original is 74 kB (`CC=musl-gcc` and `--cflags "-O2 -s -static"`). Most of the difference is Rust's standard library: a program that prints one line takes 398 kB.
+- **Memory.** In that build the original has 64 kB of anonymous memory, half of ours, and 136 kB resident against our 476 kB. The worked-out changes are about 25 kB of that. The usual build of the original, with 1,920 kB resident, only looks larger because it maps the C library that other programs share.
+- **Healing.** The original repairs a disturbed screen with its next frame, because it always sends everything. Ours takes up to one loop, 1.1 s.
+- **Starting.** Working out the changes takes most of our 0.9 million instructions, on the second frame. That is paid back at once: after two frames the original has used 1.5 million.
 
 ## Test Policy
 

@@ -88,7 +88,8 @@ def read_available(master):
 
 
 def measure(binary, arguments, frames, delay_ms, rows, columns, term):
-    arguments = ["--frames", str(frames), "--delay", str(delay_ms), *arguments]
+    """Play a session whose pace, set by the arguments or not, is delay_ms."""
+    arguments = ["--frames", str(frames), *arguments]
     pid, master = spawn(binary, arguments, rows, columns, term)
     quiet_seconds = delay_ms / 1000 / 3
     bursts = []
@@ -133,7 +134,8 @@ def percentile(values, fraction):
     return ordered[min(len(ordered) - 1, int(len(ordered) * fraction))]
 
 
-def report(bursts, start, end, memory, delay_ms):
+def summarize(bursts, start, end, memory, delay_ms):
+    """Rows of goal, measurement, format, and the numbers that go into it."""
     intervals = [(b.first - a.first) * 1000 for a, b in zip(bursts, bursts[1:])]
     drift = (bursts[-1].first - bursts[0].first) * 1000 - delay_ms * len(intervals)
     # The first burst also enters the terminal modes and the last one also
@@ -143,27 +145,23 @@ def report(bursts, start, end, memory, delay_ms):
     spreads = [(burst.last - burst.first) * 1000 for burst in inner]
     writes = (end[0] - start[0]) / len(inner)
     cpu_us = (end[1] - start[1]) / 1000 / len(inner)
-    rss, pss, anonymous = memory
 
-    rows = [
-        ("Steady", "Frame interval, median", f"{percentile(intervals, 0.5):.2f} ms"),
-        ("Steady", "Frame interval, p99 / max",
-         f"{percentile(intervals, 0.99):.2f} / {max(intervals):.2f} ms"),
-        ("Steady", f"Behind schedule after {len(bursts)} frames", f"{drift:+.1f} ms"),
-        ("Smooth", "write(2) calls per frame", f"{writes:.2f}"),
-        ("Smooth", "Terminal reads per frame",
-         f"{sum(burst.reads for burst in inner) / len(inner):.2f}"),
-        ("Smooth", "First to last byte of a frame, p99", f"{percentile(spreads, 0.99):.3f} ms"),
-        ("Small", "Bytes per frame, average / max",
-         f"{sum(sizes) / len(sizes):.0f} / {max(sizes)}"),
-        ("Small", "CPU time per frame", f"{cpu_us:.0f} us"),
+    return [
+        ("Steady", "Frame interval, median", "{:.2f} ms", (percentile(intervals, 0.5),)),
+        ("Steady", "Frame interval, p99 / max", "{:.2f} / {:.2f} ms",
+         (percentile(intervals, 0.99), max(intervals))),
+        ("Steady", f"Behind schedule after {len(bursts)} frames", "{:+.1f} ms", (drift,)),
+        ("Smooth", "write(2) calls per frame", "{:.2f}", (writes,)),
+        ("Smooth", "Terminal reads per frame", "{:.2f}",
+         (sum(burst.reads for burst in inner) / len(inner),)),
+        ("Smooth", "First to last byte of a frame, p99", "{:.3f} ms",
+         (percentile(spreads, 0.99),)),
+        ("Small", "Bytes per frame, average / max", "{:,.0f} / {:,.0f}",
+         (sum(sizes) / len(sizes), max(sizes))),
+        ("Small", "CPU time per frame", "{:.0f} us", (cpu_us,)),
         ("Small", "Memory: resident / proportional / anonymous",
-         f"{rss} / {pss} / {anonymous} kB"),
+         "{:,.0f} / {:,.0f} / {:,.0f} kB", memory),
     ]
-    print("| Goal | Measurement | Value |")
-    print("| :--- | :--- | ---: |")
-    for goal, name, value in rows:
-        print(f"| {goal} | {name} | {value} |")
 
 
 def main():
@@ -181,11 +179,15 @@ def main():
     binary = str(Path(options.binary).resolve())
 
     result = measure(
-        binary, options.arguments, options.frames, options.delay, rows, columns, options.term
+        binary, ["--delay", str(options.delay), *options.arguments],
+        options.frames, options.delay, rows, columns, options.term,
     )
     print(f"# Session Measurement ({options.size}, {options.term}, {options.delay} ms)")
     print()
-    report(*result, options.delay)
+    print("| Goal | Measurement | Value |")
+    print("| :--- | :--- | ---: |")
+    for goal, name, form, numbers in summarize(*result, options.delay):
+        print(f"| {goal} | {name} | {form.format(*numbers)} |")
 
 
 if __name__ == "__main__":

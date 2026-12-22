@@ -10,7 +10,7 @@
 
 ## Documentation Map
 
-- `README.md`：使用者入口、基本建置、執行、telnet、benchmark 方法。
+- `README.md`：使用者入口、安裝、用法、效能摘要、telnet，最後才是開發。
 - `ARCHITECTURE.md`：這個程式是什麼、三條判準、設計目標、模組邊界、效能（作法和紀錄都只在這裡）、測試為什麼長這樣。
 - `scripts/release_check.sh`：硬性驗證。它檢查什麼，以腳本本身為準。
 - `RELEASE_CHECKLIST.md`：發行時只能由人做的事。
@@ -93,6 +93,7 @@
 快、穩、順、省是設計目標。怎麼量、什麼時候量、量到多少，都在 `ARCHITECTURE.md` 的 Performance 一節，這裡不重複。
 
 - 先 profile，再改 hot path。
+- 跟自己的舊版比，看有沒有退步；跟 C 原版 1.5.2 比，看設計值多少。原版只當成本的對照，不當行為的標準，也不進 gate。
 - 若效能沒有明顯改善，保留可讀性收益時才接受。
 
 ### 5. Module Elegance
