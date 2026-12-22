@@ -3,6 +3,7 @@
 
 mod animation;
 mod cli;
+mod crop;
 mod output;
 mod render;
 mod runtime;

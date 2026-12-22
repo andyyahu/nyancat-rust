@@ -1,117 +1,9 @@
 use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH};
+use crate::crop::{AxisCrop, Crop};
 use crate::output::{EarlyEnd, Output};
 use std::fmt;
 use std::num::NonZeroU32;
 use std::time::Duration;
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct CropBounds {
-    pub(crate) rows: AxisCrop,
-    pub(crate) cols: AxisCrop,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct AxisRange {
-    pub(crate) min: i32,
-    pub(crate) max: i32,
-}
-
-impl AxisRange {
-    pub(crate) const fn new(min: i32, max: i32) -> Self {
-        Self { min, max }
-    }
-
-    const fn with_min(self, min: i32) -> Self {
-        Self { min, ..self }
-    }
-
-    const fn with_max(self, max: i32) -> Self {
-        Self { max, ..self }
-    }
-
-    #[cfg(test)]
-    const fn as_pair(self) -> (i32, i32) {
-        (self.min, self.max)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum AxisCrop {
-    #[default]
-    Auto,
-    AutoBounded {
-        min: Option<i32>,
-        max: Option<i32>,
-    },
-    Fixed(AxisRange),
-}
-
-impl AxisCrop {
-    fn centered(frame_size: i32, size: i32) -> Self {
-        // Compute in i64 so large --width/--height values cannot overflow the
-        // i32 sum/difference. Release builds have no overflow checks and would
-        // otherwise wrap silently into garbage crop bounds.
-        let frame_size = i64::from(frame_size);
-        let size = i64::from(size);
-        Self::Fixed(AxisRange::new(
-            ((frame_size - size) / 2) as i32,
-            ((frame_size + size) / 2) as i32,
-        ))
-    }
-
-    fn set_min(&mut self, min: i32) {
-        *self = match *self {
-            Self::Auto => Self::AutoBounded {
-                min: Some(min),
-                max: None,
-            },
-            Self::AutoBounded { max, .. } => Self::AutoBounded {
-                min: Some(min),
-                max,
-            },
-            Self::Fixed(range) => Self::Fixed(range.with_min(min)),
-        };
-    }
-
-    fn set_max(&mut self, max: i32) {
-        *self = match *self {
-            Self::Auto => Self::AutoBounded {
-                min: None,
-                max: Some(max),
-            },
-            Self::AutoBounded { min, .. } => Self::AutoBounded {
-                min,
-                max: Some(max),
-            },
-            Self::Fixed(range) => Self::Fixed(range.with_max(max)),
-        };
-    }
-
-    pub(crate) fn resolve(self, automatic: AxisRange) -> AxisRange {
-        match self {
-            Self::Auto => automatic,
-            Self::AutoBounded { min, max } => {
-                AxisRange::new(min.unwrap_or(automatic.min), max.unwrap_or(automatic.max))
-            }
-            Self::Fixed(range) => range,
-        }
-    }
-
-    pub(crate) fn is_terminal_dependent(self) -> bool {
-        matches!(self, Self::Auto | Self::AutoBounded { .. })
-    }
-
-    fn known_range(self) -> Option<AxisRange> {
-        match self {
-            Self::AutoBounded {
-                min: Some(min),
-                max: Some(max),
-            } => Some(AxisRange::new(min, max)),
-            Self::Fixed(range) => Some(range),
-            Self::Auto | Self::AutoBounded { .. } => None,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FrameLimit(NonZeroU32);
@@ -138,7 +30,7 @@ pub(crate) struct Config {
     pub(crate) delay: Duration,
     pub(crate) benchmark: bool,
     pub(crate) truecolor: bool,
-    pub(crate) crop: CropBounds,
+    pub(crate) crop: Crop,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -233,7 +125,7 @@ impl Default for Config {
             delay: Duration::from_millis(90),
             benchmark: false,
             truecolor: false,
-            crop: CropBounds::default(),
+            crop: Crop::default(),
         }
     }
 }
@@ -531,27 +423,20 @@ pub(crate) fn parse_args(args: &[String]) -> Result<CliAction, CliError> {
         i += 1;
     }
 
-    validate_crop_bounds(config.crop)?;
+    validate_axis_crop("row", config.crop.rows)?;
+    validate_axis_crop("column", config.crop.cols)?;
     Ok(CliAction::Run(config))
 }
 
-fn validate_crop_bounds(crop: CropBounds) -> Result<(), CliError> {
-    validate_axis_crop("row", crop.rows)?;
-    validate_axis_crop("column", crop.cols)
-}
-
 fn validate_axis_crop(axis: &'static str, crop: AxisCrop) -> Result<(), CliError> {
-    if let Some(range) = crop.known_range() {
-        if range.min >= range.max {
-            return Err(CliError::InvalidCropRange {
-                axis,
-                min: range.min,
-                max: range.max,
-            });
-        }
+    match crop.known_range() {
+        Some(range) if range.is_empty() => Err(CliError::InvalidCropRange {
+            axis,
+            min: range.start,
+            max: range.end,
+        }),
+        _ => Ok(()),
     }
-
-    Ok(())
 }
 
 /// Applies a flag, or returns the action it asks for instead of a run.
@@ -622,27 +507,27 @@ fn apply_value_option(
         }
         ValueOption::MinRows => {
             let offset = bounded(spelled, parsed, -CROP_OFFSET_LIMIT, CROP_OFFSET_LIMIT)?;
-            config.crop.rows.set_min(offset);
+            config.crop.rows.min = Some(offset);
         }
         ValueOption::MaxRows => {
             let offset = bounded(spelled, parsed, -CROP_OFFSET_LIMIT, CROP_OFFSET_LIMIT)?;
-            config.crop.rows.set_max(offset);
+            config.crop.rows.max = Some(offset);
         }
         ValueOption::MinCols => {
             let offset = bounded(spelled, parsed, -CROP_OFFSET_LIMIT, CROP_OFFSET_LIMIT)?;
-            config.crop.cols.set_min(offset);
+            config.crop.cols.min = Some(offset);
         }
         ValueOption::MaxCols => {
             let offset = bounded(spelled, parsed, -CROP_OFFSET_LIMIT, CROP_OFFSET_LIMIT)?;
-            config.crop.cols.set_max(offset);
+            config.crop.cols.max = Some(offset);
         }
         ValueOption::Width => {
             let size = bounded(spelled, parsed, 1, CROP_SIZE_LIMIT)?;
-            config.crop.cols = AxisCrop::centered(FRAME_WIDTH as i32, size);
+            config.crop.cols = AxisCrop::centered(FRAME_WIDTH, size);
         }
         ValueOption::Height => {
             let size = bounded(spelled, parsed, 1, CROP_SIZE_LIMIT)?;
-            config.crop.rows = AxisCrop::centered(FRAME_HEIGHT as i32, size);
+            config.crop.rows = AxisCrop::centered(FRAME_HEIGHT, size);
         }
     }
 
@@ -710,14 +595,8 @@ mod tests {
         let mut config = Config::default();
         apply_value_option(&mut config, value_option('W'), "-W", "40").unwrap();
         apply_value_option(&mut config, value_option('H'), "-H", "24").unwrap();
-        assert_eq!(
-            config.crop.cols.resolve(AxisRange::new(0, 0)).as_pair(),
-            (12, 52)
-        );
-        assert_eq!(
-            config.crop.rows.resolve(AxisRange::new(0, 0)).as_pair(),
-            (20, 44)
-        );
+        assert_eq!(config.crop.cols.known_range(), Some(12..52));
+        assert_eq!(config.crop.rows.known_range(), Some(20..44));
     }
 
     #[test]
@@ -743,7 +622,7 @@ mod tests {
                 max: 10_000,
             })
         );
-        // i32::MIN previously overflowed AxisCrop::centered.
+        // i32::MIN previously overflowed the centring arithmetic.
         assert_eq!(
             apply_value_option(&mut config, value_option('H'), "-H", "-2147483648"),
             Err(CliError::ValueOutOfRange {
@@ -858,42 +737,16 @@ mod tests {
     }
 
     #[test]
-    fn default_crop_is_automatic() {
-        let config = Config::default();
-
-        assert_eq!(config.crop.cols, AxisCrop::Auto);
-        assert_eq!(config.crop.rows, AxisCrop::Auto);
-        assert_eq!(
-            config.crop.cols.resolve(AxisRange::new(12, 52)).as_pair(),
-            (12, 52)
-        );
-        assert!(config.crop.cols.is_terminal_dependent());
-        assert!(config.crop.rows.is_terminal_dependent());
-    }
-
-    #[test]
-    fn min_and_max_options_bound_automatic_crop() {
+    fn crop_options_set_one_edge_each() {
         let mut config = Config::default();
-        apply_value_option(&mut config, value_option('r'), "-r", "20").unwrap();
-        apply_value_option(&mut config, value_option('C'), "-C", "60").unwrap();
+        assert_eq!(config.crop, Crop::default());
 
-        assert_eq!(
-            config.crop.rows.resolve(AxisRange::new(10, 40)).as_pair(),
-            (20, 40)
-        );
-        assert_eq!(
-            config.crop.cols.resolve(AxisRange::new(12, 52)).as_pair(),
-            (12, 60)
-        );
-        assert!(config.crop.rows.is_terminal_dependent());
-        assert!(config.crop.cols.is_terminal_dependent());
+        for (short, value) in [('r', "20"), ('R', "30"), ('c', "-5"), ('C', "60")] {
+            apply_value_option(&mut config, value_option(short), "", value).unwrap();
+        }
 
-        apply_value_option(&mut config, value_option('R'), "-R", "30").unwrap();
-
-        assert_eq!(
-            config.crop.rows.resolve(AxisRange::new(10, 40)).as_pair(),
-            (20, 30)
-        );
+        assert_eq!(config.crop.rows.known_range(), Some(20..30));
+        assert_eq!(config.crop.cols.known_range(), Some(-5..60));
     }
 
     #[test]
@@ -921,14 +774,8 @@ mod tests {
         assert_eq!(config.delay, Duration::from_millis(120));
         assert_eq!(config.frame_limit.map(FrameLimit::get), Some(3));
         assert!(config.skip_intro);
-        assert_eq!(
-            config.crop.cols.resolve(AxisRange::new(0, 0)).as_pair(),
-            (12, 52)
-        );
-        assert_eq!(
-            config.crop.rows.resolve(AxisRange::new(0, 0)).as_pair(),
-            (20, 44)
-        );
+        assert_eq!(config.crop.cols.known_range(), Some(12..52));
+        assert_eq!(config.crop.rows.known_range(), Some(20..44));
     }
 
     #[test]

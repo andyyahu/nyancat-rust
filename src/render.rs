@@ -8,7 +8,8 @@ mod render_loop;
 mod screen;
 
 use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH, FrameSymbol, frame_count};
-use crate::cli::{AxisCrop, AxisRange, Config};
+use crate::cli::Config;
+use crate::crop::Crop;
 use crate::output::EarlyEnd;
 use crate::runtime::{TerminalSession, Viewer};
 use crate::terminal::TerminalSize;
@@ -20,65 +21,27 @@ use picture::{for_each_change, for_each_run};
 use reel::Reel;
 use render_loop::RenderLoop;
 use std::io::Write;
+use std::ops::Range;
 use std::thread;
 use std::time::Duration;
 
+/// The part of the animation that is on the screen, and the screen it is on.
 pub(crate) struct RenderState {
     terminal_size: TerminalSize,
-    row_crop: AxisCrop,
-    col_crop: AxisCrop,
-    min_row: i32,
-    max_row: i32,
-    min_col: i32,
-    max_col: i32,
+    rows: Range<i32>,
+    cols: Range<i32>,
 }
 
 impl RenderState {
     pub(crate) fn new(config: &Config, terminal_size: TerminalSize) -> Self {
-        let mut state = Self {
+        let Crop { rows, cols } = config.crop;
+        Self {
             terminal_size,
-            row_crop: config.crop.rows,
-            col_crop: config.crop.cols,
-            min_row: 0,
-            max_row: 0,
-            min_col: 0,
-            max_col: 0,
-        };
-        state.recalculate_bounds();
-        state
-    }
-
-    fn update_terminal_size(&mut self, size: TerminalSize) {
-        self.terminal_size = size;
-        if self.row_crop.is_terminal_dependent() || self.col_crop.is_terminal_dependent() {
-            self.recalculate_bounds();
+            // The line below the picture belongs to the counter.
+            rows: rows.resolve(FRAME_HEIGHT, terminal_size.height() - 1),
+            // A cell is two columns wide.
+            cols: cols.resolve(FRAME_WIDTH, terminal_size.width() / 2),
         }
-    }
-
-    fn recalculate_bounds(&mut self) {
-        let rows = self.row_crop.resolve(self.automatic_row_range());
-        let cols = self.col_crop.resolve(self.automatic_col_range());
-
-        self.min_row = rows.min;
-        self.max_row = rows.max;
-        self.min_col = cols.min;
-        self.max_col = cols.max;
-    }
-
-    fn automatic_col_range(&self) -> AxisRange {
-        let terminal_width = self.terminal_size.width();
-        AxisRange::new(
-            (FRAME_WIDTH as i32 - terminal_width / 2) / 2,
-            (FRAME_WIDTH as i32 + terminal_width / 2) / 2,
-        )
-    }
-
-    fn automatic_row_range(&self) -> AxisRange {
-        let terminal_height = self.terminal_size.height();
-        AxisRange::new(
-            (FRAME_HEIGHT as i32 - (terminal_height - 1)) / 2,
-            (FRAME_HEIGHT as i32 + (terminal_height - 1)) / 2,
-        )
     }
 }
 
@@ -142,7 +105,7 @@ impl<'a> Renderer<'a> {
         elapsed_seconds: u64,
     ) {
         let mut painter = Painter::new(self.palette);
-        for y in state.min_row..state.max_row {
+        for y in state.rows.clone() {
             Self::render_row(out, &mut painter, state, frame_index, y);
             out.push_newlines(self.config.telnet, 1);
         }
@@ -157,8 +120,7 @@ impl<'a> Renderer<'a> {
         frame_index: usize,
         y: i32,
     ) {
-        let columns = state.min_col..state.max_col;
-        for_each_run(frame_index, y, columns, |symbol, count| {
+        for_each_run(frame_index, y, state.cols.clone(), |symbol, count| {
             painter.paint(out, symbol, count);
         });
         painter.finish_row(out);
@@ -167,8 +129,8 @@ impl<'a> Renderer<'a> {
     /// Whether single cells can be addressed: the picture starts at a known
     /// place, and it fits, so that nothing wraps or scrolls.
     fn can_update(&self, state: &RenderState) -> bool {
-        let rows = state.max_row - state.min_row;
-        let columns = (state.max_col - state.min_col) * self.palette.cell_width as i32;
+        let rows = state.rows.len() as i32;
+        let columns = state.cols.len() as i32 * self.palette.cell_width as i32;
         let counter_rows = i32::from(self.config.show_counter);
 
         self.config.clear_screen
@@ -188,7 +150,7 @@ impl<'a> Renderer<'a> {
         let to = (tick % loop_length as u64) as usize;
         let mut painter = Painter::new(self.palette);
 
-        for (line, y) in (state.min_row..state.max_row).enumerate() {
+        for (line, y) in state.rows.clone().enumerate() {
             let ticks_since_turn = (to + loop_length - line % loop_length) % loop_length;
             if ticks_since_turn < ticks {
                 out.push_cursor_position(line, 0);
@@ -212,11 +174,10 @@ impl<'a> Renderer<'a> {
         // Where the cursor stands after the last change drawn in this row.
         let mut cursor = None;
 
-        let columns = state.min_col..state.max_col;
-        for_each_change(from, to, y, columns, |start, symbol, count| {
+        for_each_change(from, to, y, state.cols.clone(), |start, symbol, count| {
             match cursor {
                 None => {
-                    let column = (start - state.min_col) as usize * cell_width;
+                    let column = (start - state.cols.start) as usize * cell_width;
                     out.push_cursor_position(line, column);
                 }
                 Some(cursor) if cursor < start => {
@@ -228,7 +189,7 @@ impl<'a> Renderer<'a> {
             cursor = Some(start + count as i32);
         });
 
-        if cursor == Some(state.max_col) {
+        if cursor == Some(state.cols.end) {
             painter.finish_row(out);
         }
     }
@@ -242,7 +203,7 @@ impl<'a> Renderer<'a> {
         backdrop: FrameSymbol,
     ) {
         if self.config.show_counter {
-            out.push_cursor_position((state.max_row - state.min_row) as usize, 0);
+            out.push_cursor_position(state.rows.len(), 0);
             Painter::new(self.palette).paint(out, backdrop, 0);
             self.render_counter(out, state, elapsed_seconds);
         }

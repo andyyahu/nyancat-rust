@@ -169,6 +169,7 @@ scripts/release_archive.sh
 - `src/main.rs` - Startup orchestration
 - `src/animation.rs` - Frame data
 - `src/cli.rs` - Command-line parsing and configuration
+- `src/crop.rs` - Which part of the animation is shown
 - `src/render.rs` - Render orchestration and frame composition
 - `src/render/` - The pictures, what the terminal still needs of them, palettes, the frame clock, and benchmark accounting
 - `src/telnet.rs` - Telnet negotiation

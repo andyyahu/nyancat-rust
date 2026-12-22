@@ -43,7 +43,7 @@ impl<'a> Reel<'a> {
     }
 
     pub(super) fn resize(&mut self, size: TerminalSize) {
-        self.state.update_terminal_size(size);
+        self.state = RenderState::new(self.renderer.config, size);
         self.updates = None;
         self.shown = None;
     }
@@ -58,7 +58,7 @@ impl<'a> Reel<'a> {
         let frame_index = (tick % loop_length) as usize;
         let counter = Counter {
             seconds,
-            backdrop: symbol_at(frame_index, state.max_row - 1, state.max_col - 1),
+            backdrop: symbol_at(frame_index, state.rows.end - 1, state.cols.end - 1),
         };
 
         match self.shown {

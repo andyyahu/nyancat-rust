@@ -44,7 +44,8 @@ Upstream is where the cat came from. It is not a reference for behavior here. A 
 | Module | Ownership |
 | :--- | :--- |
 | `animation.rs` | Raw frame data, frame dimensions, `FrameSymbol`, and frame symbol accessors. |
-| `cli.rs` | `Config`, crop option types, CLI actions, CLI errors, and option parsing. |
+| `cli.rs` | `Config`, CLI actions, CLI errors, and option parsing. |
+| `crop.rs` | Which part of the animation is shown: what the user asked for, and how the rest follows from the terminal. |
 | `terminal.rs` | Positive terminal size type, terminal size detection adapter, and terminal type classification. |
 | `telnet.rs` | Telnet parser, negotiation state, byte-source abstraction, negotiated terminal metadata, and mid-session input draining (`SessionInput`). |
 | `render.rs` | Render orchestration, `RenderState`, turning pictures and changes into escape sequences (`Renderer`), the counter, and intro output. |
@@ -92,7 +93,7 @@ Terminal dimensions enter the core as `terminal::TerminalSize`, which stores non
 
 CLI option metadata lives in `cli::OPTION_SPECS`. Parsing, value arity, and generated `--help` output all use that table so public option drift is caught in one module.
 
-The geometric crop options (`--min-rows`, `--max-rows`, `--min-cols`, `--max-cols`, `--width`, `--height`) are range-checked at the CLI boundary: sizes to `1..=10000` and offsets to `-10000..=10000`. The limits sit far beyond any real terminal, so they do not affect normal use, but they stop extreme values from overflowing crop arithmetic — both the centered-range computation in `cli.rs` and the rainbow-tail negation in the render path — and from forcing multi-billion-iteration render loops. As a result the render core only ever receives crop values that are already known to be sane, consistent with the goal of validating untrusted input at the boundary rather than in the hot path.
+The geometric crop options (`--min-rows`, `--max-rows`, `--min-cols`, `--max-cols`, `--width`, `--height`) are range-checked at the CLI boundary: sizes to `1..=10000` and offsets to `-10000..=10000`. The limits sit far beyond any real terminal, so they do not affect normal use, but they stop extreme values from overflowing crop arithmetic — both the centered-range computation in `crop.rs` and the rainbow-tail negation in the render path — and from forcing multi-billion-iteration render loops. As a result the render core only ever receives crop values that are already known to be sane, consistent with the goal of validating untrusted input at the boundary rather than in the hot path.
 
 ## Runtime And Signals
 
