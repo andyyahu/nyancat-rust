@@ -117,7 +117,7 @@ sh -n scripts/release_archive.sh
 sh -n scripts/release_target.sh
 sh -n scripts/update_goldens.sh
 sh -n scripts/golden_outputs.sh
-PYTHONPYCACHEPREFIX="$work_dir/pycache" python3 -m py_compile scripts/pty_resize_smoke.py scripts/measure_session.py
+PYTHONPYCACHEPREFIX="$work_dir/pycache" python3 -m py_compile scripts/pty_resize_smoke.py scripts/pty_leave_smoke.py scripts/measure_session.py
 
 echo "== cargo package list =="
 cargo package --list --allow-dirty --locked > "$package_list"
@@ -131,6 +131,7 @@ check_contains "$package_list" "scripts/release_archive.sh" "package release arc
 check_contains "$package_list" "scripts/release_target.sh" "package release target helper"
 check_contains "$package_list" "scripts/release_check.sh" "package release check"
 check_contains "$package_list" "scripts/pty_resize_smoke.py" "package PTY resize smoke"
+check_contains "$package_list" "scripts/pty_leave_smoke.py" "package PTY leave smoke"
 check_contains "$package_list" "scripts/update_goldens.sh" "package goldens updater"
 check_contains "$package_list" "scripts/golden_outputs.sh" "package golden commands"
 check_contains "$package_list" "tests/telnet_socket.rs" "package telnet socket integration test"
@@ -243,6 +244,7 @@ if [ "$pipe_signal_status" -ne 143 ]; then
 fi
 
 python3 scripts/pty_resize_smoke.py "$BIN"
+python3 scripts/pty_leave_smoke.py "$BIN"
 
 check_contains "$truecolor_out" "${esc}[s${esc}[u${esc}[48;2;0;49;105m" "truecolor frame prefix"
 check_contains "$truecolor_out" "${esc}[48;2;255;25;0m" "truecolor rainbow red"

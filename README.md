@@ -175,7 +175,7 @@ scripts/release_archive.sh
 - `src/terminal.rs` - Terminal size and type detection
 - `src/runtime.rs` - Exit and signal handling
 - `src/sys.rs` - Unix FFI bindings
-- `scripts/` - Release verification, PTY smoke, and benchmark helpers
+- `scripts/` - Release verification, PTY smokes, and benchmark helpers
 - `tests/` - Loopback telnet and process-level CLI integration tests, byte-exact golden outputs, and the animation baseline
 - `systemd/` - Systemd service files for telnet server integration
 

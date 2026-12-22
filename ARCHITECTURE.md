@@ -179,7 +179,7 @@ A session in xterm-256color at the default pace, release build, `5b56aa4` and `c
 - **Output is pinned in two layers.** `tests/animation_baseline.txt` pins the pictures: every frame in every palette, at a size that shows the rainbow tail, and the default pace. It compares cells and colors, so the encoding may change while the cat may not. `tests/golden/` pins whole outputs byte for byte, including a plain `nyancat` and the command in the systemd unit. Both are this project's own data. For a deliberate change, run `scripts/update_goldens.sh` and check in the diff that only what you meant to change has changed.
 - **Golden commands are defined once,** in `scripts/golden_outputs.sh`, for the updater, the gate and the macOS job.
 - **Tests spell out the sequences they expect** instead of importing them from the code under test, which would make them agree with any mistake.
-- **The PTY smoke resizes a real controlling terminal.** Do not replace it with a manually delivered signal, which would bypass the kernel's resize path.
+- **The PTY smokes use a real controlling terminal.** One resizes it, the other leaves nyancat from the keyboard as the job of a small job-control shell, and checks which terminal modes are left behind. Do not replace either with manually delivered signals, which would bypass the kernel's side of it.
 - **A stalled client is a Unix socket pair,** because its buffer fills predictably. The 30-second send timeout is tested on the socket option with a short timeout instead of waiting it out.
 - Keep network tests on loopback with ephemeral ports.
 - New process-level checks go into `tests/`, where every platform's `cargo test` runs them.
