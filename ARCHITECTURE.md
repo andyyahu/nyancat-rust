@@ -95,9 +95,9 @@ The geometric crop options (`--min-rows`, `--max-rows`, `--min-cols`, `--max-col
 
 ## Runtime And Signals
 
-Normal execution and unwinding panics restore the terminal through `TerminalSession` drop. Signal paths cannot rely on unwinding, so they use raw async-signal-compatible output. `SIGHUP`, `SIGINT`, `SIGPIPE`, and `SIGTERM` all restore first; hangup, interrupt, and terminate are then re-raised with their default action so callers observe the conventional signal status, while broken pipe exits successfully.
+Normal execution and unwinding panics restore the terminal through `TerminalSession` drop. Signal paths cannot rely on unwinding, so they use raw async-signal-compatible output. `SIGHUP`, `SIGINT`, and `SIGTERM` all restore first and are then re-raised with their default action, so callers observe the conventional signal status.
 
-That `SIGPIPE` exit only applies while the animation is running. Once the run has ended, `TerminalSession` drop ignores `SIGPIPE` before it writes the restore sequence. A run that ended on a write error usually leaves a dead reader behind, and without this the restore write would raise `SIGPIPE` and the handler would exit successfully before the error was ever reported.
+`SIGPIPE` has no handler. Rust's runtime ignores it, so a closed pipe is a write error like any other and takes the same way out: the run ends, `TerminalSession` restores, and `main.rs` picks the exit status. A handler would end the process from inside a write and compete with that decision.
 
 The signal-path restore write is bounded. The handler waits at most one second for stdout to become writable before each write, so a reader that has stopped draining (a stalled telnet peer, a frozen terminal) cannot hold the process inside its own exit handler. When stdout stays blocked the restore sequence is skipped and the signal still ends the process with its conventional status.
 

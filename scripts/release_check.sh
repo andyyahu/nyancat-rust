@@ -38,13 +38,6 @@ cleanup() {
     if [ -n "${signal_pid:-}" ]; then
         kill "$signal_pid" 2> /dev/null || true
     fi
-    if [ -n "${pipe_signal_pid:-}" ]; then
-        kill -CONT "$pipe_signal_pid" 2> /dev/null || true
-        kill -KILL "$pipe_signal_pid" 2> /dev/null || true
-    fi
-    if [ -n "${pipe_reader_pid:-}" ]; then
-        kill "$pipe_reader_pid" 2> /dev/null || true
-    fi
     rm -rf "$work_dir"
 }
 
@@ -213,35 +206,6 @@ if [ "$signal_status" -ne 143 ]; then
     exit 1
 fi
 check_contains "$signal_out" "${esc}[?25h${esc}[0m${esc}[?1049l" "signal-path terminal restore"
-
-# Closing stdout while another exit signal is pending must not let a nested
-# SIGPIPE replace the original signal's status. Stop the writer before closing
-# the FIFO reader so the SIGTERM is deterministically delivered first.
-pipe_signal_dir="$work_dir/pipe-signal"
-mkdir "$pipe_signal_dir"
-mkfifo "$pipe_signal_dir/stdout"
-cat "$pipe_signal_dir/stdout" > /dev/null &
-pipe_reader_pid=$!
-env NO_COLOR= TERM=xterm-256color "$BIN" --no-title --no-counter > "$pipe_signal_dir/stdout" &
-pipe_signal_pid=$!
-sleep 1
-kill -STOP "$pipe_signal_pid"
-kill -TERM "$pipe_reader_pid"
-set +e
-wait "$pipe_reader_pid"
-set -e
-pipe_reader_pid=
-kill -TERM "$pipe_signal_pid"
-kill -CONT "$pipe_signal_pid"
-set +e
-wait "$pipe_signal_pid"
-pipe_signal_status=$?
-set -e
-pipe_signal_pid=
-if [ "$pipe_signal_status" -ne 143 ]; then
-    echo "closed-pipe SIGTERM smoke exited $pipe_signal_status instead of 143" >&2
-    exit 1
-fi
 
 python3 scripts/pty_resize_smoke.py "$BIN"
 python3 scripts/pty_leave_smoke.py "$BIN"

@@ -39,39 +39,26 @@ impl TerminalSession {
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
-        // The run is over and its outcome is already decided. When it ended
-        // on a write error the reader is usually gone, so the restore write
-        // below would raise SIGPIPE, and the handler would end the process
-        // with status 0 before that error is reported. Ignore the signal for
-        // the rest of the process instead: the restore write then simply
-        // fails, and so does anything printed to a closed stderr afterwards.
-        let _ = sys::ignore_signal(sys::Signal::Pipe);
         let _ = restore_terminal(self.clear_screen);
     }
 }
 
+/// SIGPIPE is left out on purpose. Rust's runtime ignores it before `main`, so
+/// a reader that went away shows up as an ordinary write error, and one place
+/// decides what that means. A handler would be a second one, and it would have
+/// to end the process from wherever the write happened to be.
 fn install_signal_handlers() -> io::Result<()> {
     sys::install_signal_handler(sys::Signal::Hangup, handle_exit_signal)?;
     sys::install_signal_handler(sys::Signal::Interrupt, handle_exit_signal)?;
-    sys::install_signal_handler(sys::Signal::Pipe, handle_exit_signal)?;
     sys::install_signal_handler(sys::Signal::Terminate, handle_exit_signal)?;
     sys::install_signal_handler(sys::Signal::WindowChanged, handle_resize_signal)
 }
 
 extern "C" fn handle_exit_signal(signal_number: i32) {
-    let is_broken_pipe = signal_number == sys::Signal::Pipe.number();
-    // A restore write to a closed stdout can itself raise SIGPIPE. Ignore it
-    // before handling another exit signal so SIGTERM/SIGINT/SIGHUP keep their
-    // original status instead of taking the nested SIGPIPE success path.
-    if is_broken_pipe || sys::ignore_signal(sys::Signal::Pipe) {
-        sys::write_stdout_raw(
-            restore_sequence(CLEAR_SCREEN_ON_EXIT.load(Ordering::Relaxed)),
-            sys::PollTimeout::from_duration(SIGNAL_RESTORE_GRACE),
-        );
-    }
-    if is_broken_pipe {
-        sys::exit(0);
-    }
+    sys::write_stdout_raw(
+        restore_sequence(CLEAR_SCREEN_ON_EXIT.load(Ordering::Relaxed)),
+        sys::PollTimeout::from_duration(SIGNAL_RESTORE_GRACE),
+    );
     if !sys::reraise_with_default(signal_number) {
         sys::exit(128 + signal_number);
     }

@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStringExt;
 #[cfg(target_os = "linux")]
 use std::os::unix::net::UnixDatagram;
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -65,6 +65,52 @@ fn a_reader_that_closes_the_pipe_mid_animation_is_a_clean_exit() -> io::Result<(
     assert!(
         output.stderr.is_empty(),
         "a closed pipe wrote to stderr: {stderr}"
+    );
+
+    Ok(())
+}
+
+fn send_signal(child: &Child, name: &str) -> io::Result<()> {
+    let status = Command::new("kill")
+        .args([name, &child.id().to_string()])
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("kill {name} failed")))
+    }
+}
+
+/// The reader closes the pipe and an exit signal arrives before the next write
+/// could notice. The terminal restore has nowhere to go then, which must not
+/// change how the process ends. Stopping nyancat first makes the order certain.
+#[test]
+fn an_exit_signal_keeps_its_status_after_the_reader_left() -> io::Result<()> {
+    const SIGTERM: i32 = 15;
+
+    let mut child = nyancat()
+        .env("TERM", "xterm-256color")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let mut reader = child.stdout.take().expect("stdout is piped");
+    let read = reader.read_exact(&mut [0; 64]);
+    let signals = send_signal(&child, "-STOP").and_then(|()| {
+        drop(reader);
+        send_signal(&child, "-TERM")?;
+        send_signal(&child, "-CONT")
+    });
+
+    let output = wait_for_exit(child)?;
+    read?;
+    signals?;
+    assert_eq!(
+        output.status.signal(),
+        Some(SIGTERM),
+        "SIGTERM with a closed reader ended nyancat with {}",
+        output.status
     );
 
     Ok(())
@@ -198,9 +244,9 @@ fn non_utf8_program_name_does_not_prevent_startup() -> io::Result<()> {
 ///
 /// Closing a TCP socket that still holds unread data makes the kernel send a
 /// reset instead of an orderly FIN. Linux reports that reset to the writer
-/// once as `ECONNRESET` and without `SIGPIPE`; every later write fails with
-/// `EPIPE` and raises the signal. That is the sequence the test needs: a
-/// reported write error followed by a restore write that raises `SIGPIPE`.
+/// once as `ECONNRESET`; every later write fails with `EPIPE`. That is the
+/// sequence the test needs: a write error that has to be reported, followed by
+/// a restore write that fails like a closed pipe, which is no error.
 /// It has only been run on Linux. BSD-derived stacks, macOS included, are
 /// expected to answer the first write with `EPIPE`, the existing clean path.
 #[cfg(target_os = "linux")]

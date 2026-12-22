@@ -6,7 +6,6 @@ use std::time::Duration;
 
 const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
-const SIGPIPE: i32 = 13;
 const SIGTERM: i32 = 15;
 const SIGWINCH: i32 = PLATFORM.sigwinch;
 const POLLIN: i16 = 0x001;
@@ -15,7 +14,6 @@ const POLLERR: i16 = 0x008;
 const POLLHUP: i16 = 0x010;
 const POLLNVAL: i16 = 0x020;
 const SIG_DFL: usize = 0;
-const SIG_IGN: usize = 1;
 const SIG_ERR: usize = usize::MAX;
 
 /// Values that differ between platforms and that std does not expose.
@@ -102,7 +100,6 @@ pub enum StdinRead {
 pub enum Signal {
     Hangup,
     Interrupt,
-    Pipe,
     Terminate,
     WindowChanged,
 }
@@ -112,7 +109,6 @@ impl Signal {
         match self {
             Self::Hangup => SIGHUP,
             Self::Interrupt => SIGINT,
-            Self::Pipe => SIGPIPE,
             Self::Terminate => SIGTERM,
             Self::WindowChanged => SIGWINCH,
         }
@@ -299,11 +295,6 @@ fn set_send_timeout(fd: BorrowedFd<'_>, timeout: Duration) -> io::Result<()> {
     socket.set_write_timeout(Some(timeout))
 }
 
-pub fn ignore_signal(signal_kind: Signal) -> bool {
-    let previous = unsafe { signal(signal_kind.number(), SIG_IGN) };
-    previous != SIG_ERR
-}
-
 /// Restores the default action and queues the signal again. The caller must
 /// return from its handler so the currently blocked signal can be delivered.
 pub fn reraise_with_default(signal_number: i32) -> bool {
@@ -327,7 +318,6 @@ mod tests {
     fn signal_numbers_match_existing_unix_values() {
         assert_eq!(Signal::Hangup.number(), SIGHUP);
         assert_eq!(Signal::Interrupt.number(), SIGINT);
-        assert_eq!(Signal::Pipe.number(), SIGPIPE);
         assert_eq!(Signal::Terminate.number(), SIGTERM);
         assert_eq!(Signal::WindowChanged.number(), SIGWINCH);
     }
