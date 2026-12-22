@@ -122,17 +122,22 @@ emit_row() {
         "$mode" "$suffix" "$elapsed" "$fps" "$bytes" "$avg_frame_bytes" "$max_frame_bytes" "$throughput" "$min_elapsed" "$max_elapsed"
 }
 
-emit_row \
-    "Xterm 256-color" \
-    "env TERM=xterm-256color ... --benchmark --frames $FRAMES --no-title --no-clear --no-counter" \
-    env TERM=xterm-256color "$BIN" --benchmark --frames "$FRAMES" --no-title --no-clear --no-counter
+# usage: benchmark LABEL TERM [nyancat arguments]
+benchmark() {
+    label=$1
+    term=$2
+    shift 2
+    emit_row "$label" "env TERM=$term ... --benchmark --frames $FRAMES${*:+ $*}" \
+        env NO_COLOR= TERM="$term" "$BIN" --benchmark --frames "$FRAMES" "$@"
+}
 
-emit_row \
-    "TrueColor" \
-    "env TERM=xterm-256color ... --benchmark --truecolor --frames $FRAMES --no-title --no-clear --no-counter" \
-    env TERM=xterm-256color "$BIN" --benchmark --truecolor --frames "$FRAMES" --no-title --no-clear --no-counter
+complete_frames() {
+    benchmark "$@" --no-title --no-clear --no-counter
+}
 
-emit_row \
-    "VT100 40x24" \
-    "env TERM=vt100 ... --benchmark --frames $FRAMES --width 40 --height 24 --no-title --no-clear --no-counter" \
-    env TERM=vt100 "$BIN" --benchmark --frames "$FRAMES" --width 40 --height 24 --no-title --no-clear --no-counter
+# What a user runs, then complete frames only (see benchmark_callgrind.sh).
+benchmark "Session, Xterm 256-color" xterm-256color
+complete_frames "Complete frames, Xterm 256-color" xterm-256color
+complete_frames "Complete frames, TrueColor" xterm-256color --truecolor
+complete_frames "Complete frames, ANSI 16-color 40x24" ansi --width 40 --height 24
+complete_frames "Complete frames, ASCII" vt220

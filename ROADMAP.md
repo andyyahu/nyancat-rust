@@ -39,21 +39,11 @@
 
 `ARCHITECTURE.md` 裡標了 *(target)* 的地方，和三條判準下還沒做到的地方。做完一項就從這裡刪掉，並拿掉那邊的標記。
 
-貓和時間：
-
-- 每一拍都重算整張圖、整張送出，計時那行也每拍都送。目標是圖只算一次，只送變動的部分。
-- 慢了不會跳格，延遲會累積。目標是由時鐘決定該播哪張。
-- 一格分成兩次 `write` 送出。
-
 終端機：
 
 - telnet session 還會進 alternate screen，所以對方用 `^]quit` 斷線後，畫面不會還原。
 - 進入和離開終端機的動作分散在 `main.rs`、`render.rs` 和 `runtime.rs`，本機和 telnet 也各走一條路。目標是由同一個 session 負責借和還。
 - `Ctrl-Z` 和 `Ctrl-\` 離開時不還原終端機；視窗標題改了之後沒有還。
-
-小而省：
-
-- 靜態的 Linux 發行檔畫一格要花 glibc 版四倍的時間，原因記在 `ARCHITECTURE.md`。
 
 ## Near-Term Plan
 

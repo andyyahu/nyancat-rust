@@ -1,11 +1,13 @@
 mod benchmark;
 mod frame_buffer;
 mod palette;
+mod picture;
+mod reel;
 mod render_loop;
 #[cfg(test)]
 mod screen;
 
-use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH, FrameSymbol, frame_row};
+use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH, FrameSymbol, frame_count};
 use crate::cli::{AxisCrop, AxisRange, Config};
 use crate::runtime::take_resize_pending;
 use crate::telnet::{SessionEvent, SessionInput};
@@ -14,14 +16,14 @@ pub(crate) use benchmark::BenchmarkReport;
 use benchmark::BenchmarkTracker;
 use frame_buffer::FrameBuffer;
 pub(crate) use palette::Palette;
+use picture::{for_each_change, for_each_run};
+use reel::Reel;
 use render_loop::RenderLoop;
+use std::fs::File;
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::thread;
-use std::time::{Duration, Instant};
-
-// Vertical band (frame rows 24..=42) where the off-screen rainbow tail is drawn.
-const RAINBOW_BAND_TOP: i32 = 23;
-const RAINBOW_BAND_BOTTOM: i32 = 43;
+use std::time::Duration;
 
 pub(crate) struct RenderState {
     terminal_size: TerminalSize,
@@ -91,6 +93,47 @@ pub(crate) enum RunOutcome {
     },
 }
 
+/// Turns runs of cells into bytes, naming a colour only when it changes.
+struct Painter<'a> {
+    palette: &'a Palette,
+    color: Option<FrameSymbol>,
+}
+
+impl<'a> Painter<'a> {
+    fn new(palette: &'a Palette) -> Self {
+        Self {
+            palette,
+            color: None,
+        }
+    }
+
+    #[inline]
+    fn paint(&mut self, out: &mut FrameBuffer, symbol: FrameSymbol, count: usize) {
+        let sequence = self.palette.sequence(symbol);
+        // ASCII palettes have a glyph per symbol. The others have one block,
+        // which takes on the colour set before it.
+        let Some(block) = self.palette.output else {
+            out.push_repeated(sequence.as_bytes(), count);
+            return;
+        };
+        if self.color != Some(symbol) {
+            out.push_padded(sequence.padded());
+            self.color = Some(symbol);
+        }
+        out.push_repeated(block, count);
+    }
+
+    /// Fills to the line end with the row's current background. An odd terminal
+    /// width leaves a one-column gap (cells are two chars wide), which the
+    /// counter's \x1b[J would otherwise fill on the last row only, leaving a
+    /// one-cell protrusion at the bottom-right corner.
+    fn finish_row(&self, out: &mut FrameBuffer) {
+        if self.palette.output.is_some() {
+            out.push_bytes(b"\x1b[K");
+        }
+    }
+}
+
 struct Renderer<'a> {
     config: &'a Config,
     palette: &'a Palette,
@@ -101,6 +144,7 @@ impl<'a> Renderer<'a> {
         Self { config, palette }
     }
 
+    /// Draws the whole picture, starting at the cursor.
     fn render_frame(
         &self,
         out: &mut FrameBuffer,
@@ -108,145 +152,114 @@ impl<'a> Renderer<'a> {
         frame_index: usize,
         elapsed_seconds: u64,
     ) {
-        match self.palette.output {
-            Some(output) => self.render_block_frame(out, state, frame_index, output),
-            None => self.render_ascii_frame(out, state, frame_index),
+        let mut painter = Painter::new(self.palette);
+        for y in state.min_row..state.max_row {
+            Self::render_row(out, &mut painter, state, frame_index, y);
+            out.push_newlines(self.config.telnet, 1);
         }
 
         self.render_counter(out, state, elapsed_seconds);
     }
 
-    fn render_block_frame(
+    fn render_row(
+        out: &mut FrameBuffer,
+        painter: &mut Painter,
+        state: &RenderState,
+        frame_index: usize,
+        y: i32,
+    ) {
+        let columns = state.min_col..state.max_col;
+        for_each_run(frame_index, y, columns, |symbol, count| {
+            painter.paint(out, symbol, count);
+        });
+        painter.finish_row(out);
+    }
+
+    /// Whether single cells can be addressed: the picture starts at a known
+    /// place, and it fits, so that nothing wraps or scrolls.
+    fn can_update(&self, state: &RenderState) -> bool {
+        let rows = state.max_row - state.min_row;
+        let columns = (state.max_col - state.min_col) * self.palette.cell_width as i32;
+        let counter_rows = i32::from(self.config.show_counter);
+
+        self.config.clear_screen
+            && rows > 0
+            && columns > 0
+            && rows + counter_rows <= state.terminal_size.height()
+            && columns <= state.terminal_size.width()
+    }
+
+    /// Turns the picture of tick `shown` into the one of `tick`, less than a
+    /// loop later. Whether it changed or not, each row also has one tick in the
+    /// loop on which it is redrawn in full; turns that were skipped are made up.
+    fn render_update(&self, out: &mut FrameBuffer, state: &RenderState, shown: u64, tick: u64) {
+        let loop_length = frame_count();
+        let ticks = (tick - shown) as usize;
+        let from = (shown % loop_length as u64) as usize;
+        let to = (tick % loop_length as u64) as usize;
+        let mut painter = Painter::new(self.palette);
+
+        for (line, y) in (state.min_row..state.max_row).enumerate() {
+            let ticks_since_turn = (to + loop_length - line % loop_length) % loop_length;
+            if ticks_since_turn < ticks {
+                out.push_cursor_position(line, 0);
+                Self::render_row(out, &mut painter, state, to, y);
+            } else {
+                self.render_row_changes(out, &mut painter, state, (from, to), line, y);
+            }
+        }
+    }
+
+    fn render_row_changes(
+        &self,
+        out: &mut FrameBuffer,
+        painter: &mut Painter,
+        state: &RenderState,
+        (from, to): (usize, usize),
+        line: usize,
+        y: i32,
+    ) {
+        let cell_width = self.palette.cell_width;
+        // Where the cursor stands after the last change drawn in this row.
+        let mut cursor = None;
+
+        let columns = state.min_col..state.max_col;
+        for_each_change(from, to, y, columns, |start, symbol, count| {
+            match cursor {
+                None => {
+                    let column = (start - state.min_col) as usize * cell_width;
+                    out.push_cursor_position(line, column);
+                }
+                Some(cursor) if cursor < start => {
+                    out.push_cursor_right((start - cursor) as usize * cell_width);
+                }
+                Some(_) => {}
+            }
+            painter.paint(out, symbol, count);
+            cursor = Some(start + count as i32);
+        });
+
+        if cursor == Some(state.max_col) {
+            painter.finish_row(out);
+        }
+    }
+
+    /// Redraws the line below the picture on its own.
+    fn render_counter_update(
         &self,
         out: &mut FrameBuffer,
         state: &RenderState,
-        frame_index: usize,
-        output: &'static [u8],
+        elapsed_seconds: u64,
+        backdrop: FrameSymbol,
     ) {
-        let mut last: Option<FrameSymbol> = None;
-        let mut run = 0usize;
-
-        for y in state.min_row..state.max_row {
-            // Row-invariant work hoisted out of the per-cell path: whether this
-            // row is in the rainbow band, and its in-frame byte slice (one frame
-            // lookup + bounds check per row instead of per cell).
-            let in_band = y > RAINBOW_BAND_TOP && y < RAINBOW_BAND_BOTTOM;
-            let row = Self::row_for(frame_index, y);
-
-            for x in state.min_col..state.max_col {
-                let color = Self::cell_color(frame_index, in_band, row, y, x);
-                if last != Some(color) {
-                    // Flush the finished run of identical cells in one fill, then
-                    // emit the new color's escape once (cells coalesce into runs,
-                    // so the per-cell output becomes a per-run memset).
-                    out.push_repeated(output, run);
-                    run = 0;
-                    let escape = self.palette.color(color);
-                    if !escape.is_empty() {
-                        out.push_bytes(escape);
-                    }
-                    last = Some(color);
-                }
-                run += 1;
-            }
-            out.push_repeated(output, run);
-            run = 0;
-            // Fill to the line end with the row's current background. An odd
-            // terminal width leaves a one-column gap (cells are two chars wide),
-            // which the counter's \x1b[J would otherwise fill on the last row
-            // only, leaving a one-cell protrusion at the bottom-right corner.
-            out.push_bytes(b"\x1b[K");
-            out.push_newlines(self.config.telnet, 1);
+        if self.config.show_counter {
+            out.push_cursor_position((state.max_row - state.min_row) as usize, 0);
+            Painter::new(self.palette).paint(out, backdrop, 0);
+            self.render_counter(out, state, elapsed_seconds);
         }
     }
 
-    fn render_ascii_frame(&self, out: &mut FrameBuffer, state: &RenderState, frame_index: usize) {
-        for y in state.min_row..state.max_row {
-            let in_band = y > RAINBOW_BAND_TOP && y < RAINBOW_BAND_BOTTOM;
-            let row = Self::row_for(frame_index, y);
-
-            for x in state.min_col..state.max_col {
-                let color = Self::cell_color(frame_index, in_band, row, y, x);
-                out.push_bytes(self.palette.color(color));
-            }
-            out.push_newlines(self.config.telnet, 1);
-        }
-    }
-
-    /// The in-frame byte row for `y`, or `None` when `y` falls outside the frame.
-    #[inline]
-    fn row_for(frame_index: usize, y: i32) -> Option<&'static [u8]> {
-        if (0..FRAME_HEIGHT as i32).contains(&y) {
-            Some(frame_row(frame_index, y as usize))
-        } else {
-            None
-        }
-    }
-
-    #[inline]
-    fn cell_color(
-        frame_index: usize,
-        in_band: bool,
-        row: Option<&[u8]>,
-        y: i32,
-        x: i32,
-    ) -> FrameSymbol {
-        if x < 0 {
-            if in_band {
-                Self::rainbow(frame_index, y, x)
-            } else {
-                FrameSymbol::BACKGROUND
-            }
-        } else if let Some(row) = row {
-            // x >= FRAME_WIDTH falls off the slice and reads as background.
-            row.get(x as usize)
-                .map_or(FrameSymbol::BACKGROUND, |&byte| {
-                    FrameSymbol::from_byte(byte)
-                })
-        } else {
-            FrameSymbol::BACKGROUND
-        }
-    }
-
-    // Off-screen rainbow tail: a two-phase square wave that flips every couple of
-    // frames. Cold path (only x < 0 in the band), so kept out of the hot loop.
-    fn rainbow(frame_index: usize, y: i32, x: i32) -> FrameSymbol {
-        const RAINBOW: &[FrameSymbol] = &[
-            FrameSymbol::BACKGROUND,
-            FrameSymbol::BACKGROUND,
-            FrameSymbol::RED,
-            FrameSymbol::RED,
-            FrameSymbol::ORANGE,
-            FrameSymbol::ORANGE,
-            FrameSymbol::ORANGE,
-            FrameSymbol::YELLOW,
-            FrameSymbol::YELLOW,
-            FrameSymbol::YELLOW,
-            FrameSymbol::GREEN,
-            FrameSymbol::GREEN,
-            FrameSymbol::GREEN,
-            FrameSymbol::BLUE,
-            FrameSymbol::BLUE,
-            FrameSymbol::INDIGO,
-            FrameSymbol::INDIGO,
-            FrameSymbol::INDIGO,
-            FrameSymbol::BACKGROUND,
-            FrameSymbol::BACKGROUND,
-        ];
-        const STRIPE_PERIOD: i32 = 16;
-        const STRIPE_HALF: i32 = 8;
-
-        let mut mod_x = ((-x + 2) % STRIPE_PERIOD) / STRIPE_HALF;
-        if (frame_index / 2) % 2 == 1 {
-            mod_x = 1 - mod_x;
-        }
-        let index = (mod_x + y - RAINBOW_BAND_TOP) as usize;
-        RAINBOW
-            .get(index)
-            .copied()
-            .unwrap_or(FrameSymbol::BACKGROUND)
-    }
-
+    /// Draws the counter at the cursor, on the colour in effect there.
     fn render_counter(&self, out: &mut FrameBuffer, state: &RenderState, elapsed_seconds: u64) {
         if self.config.show_counter {
             const PREFIX: &[u8] = b"You have nyaned for ";
@@ -258,14 +271,19 @@ impl<'a> Renderer<'a> {
             // Centering width is derived from the surrounding text length, not a
             // hardcoded constant, so the layout stays correct if the text changes.
             let text_len = (PREFIX.len() + SUFFIX.len()) as i32 + decimal_digits(elapsed_seconds);
-            let width = (state.terminal_size.width() - text_len) / 2;
-            out.push_spaces(width);
-            if colored {
-                out.push_bytes(b"\x1b[1;37m");
+            let margin = state.terminal_size.width() - text_len;
+            // Wrapped text would scroll the whole picture, so a terminal too
+            // narrow for the counter goes without it.
+            let fits = margin >= 0;
+            if fits {
+                out.push_spaces(margin / 2);
+                if colored {
+                    out.push_bytes(b"\x1b[1;37m");
+                }
+                out.push_bytes(PREFIX);
+                let _ = write!(out, "{elapsed_seconds}");
+                out.push_bytes(SUFFIX);
             }
-            out.push_bytes(PREFIX);
-            let _ = write!(out, "{elapsed_seconds}");
-            out.push_bytes(SUFFIX);
             out.push_bytes(b"\x1b[J");
             if colored {
                 out.push_bytes(b"\x1b[0m");
@@ -283,88 +301,90 @@ fn decimal_digits(mut value: u64) -> i32 {
     digits
 }
 
+/// Stdout without std's line buffer, which would split every frame at its last
+/// newline and send the rest in a second write.
+fn unbuffered_stdout() -> io::Result<File> {
+    let mut stdout = io::stdout();
+    stdout.flush()?;
+    Ok(File::from(stdout.as_fd().try_clone_to_owned()?))
+}
+
 pub(crate) fn run(
     config: Config,
-    mut state: RenderState,
+    state: RenderState,
     palette: Palette,
     mut telnet_input: Option<SessionInput>,
 ) -> io::Result<RunOutcome> {
-    let mut stdout = io::stdout().lock();
+    let mut stdout = unbuffered_stdout()?;
+    let mut buffer = FrameBuffer::with_capacity(32 * 1024);
 
     if config.set_title {
-        stdout.write_all(b"\x1bkNyanyanyanyanyanyanya...\x1b\\")?;
-        stdout.write_all(b"\x1b]1;Nyanyanyanyanyanyanya...\x07")?;
-        stdout.write_all(b"\x1b]2;Nyanyanyanyanyanyanya...\x07")?;
+        buffer.push_bytes(b"\x1bkNyanyanyanyanyanyanya...\x1b\\");
+        buffer.push_bytes(b"\x1b]1;Nyanyanyanyanyanyanya...\x07");
+        buffer.push_bytes(b"\x1b]2;Nyanyanyanyanyanyanya...\x07");
     }
 
     if config.clear_screen {
         // Enter the alternate screen buffer so the animation runs on its own
         // screen and the terminal's prior contents/scrollback are restored on
         // exit (see runtime::restore_sequence).
-        stdout.write_all(b"\x1b[?1049h\x1b[H\x1b[2J\x1b[?25l")?;
+        buffer.push_bytes(b"\x1b[?1049h\x1b[H\x1b[2J\x1b[?25l");
     } else {
-        stdout.write_all(b"\x1b[s")?;
+        buffer.push_bytes(b"\x1b[s");
     }
+    stdout.write_all(buffer.as_bytes())?;
 
     if config.show_intro {
         show_intro(&mut stdout, config.telnet, config.clear_screen)?;
     }
 
-    let renderer = Renderer::new(&config, &palette);
+    let mut reel = Reel::new(Renderer::new(&config, &palette), state);
     let mut render_loop = RenderLoop::new(config.delay);
-    let mut buffer = FrameBuffer::with_capacity(32 * 1024);
     let mut benchmark = config.benchmark.then(BenchmarkTracker::new);
-    let mut telnet_resized = false;
+    let mut new_size = None;
 
     loop {
-        let frame_start = Instant::now();
-
-        let resized = if config.telnet {
-            std::mem::take(&mut telnet_resized)
-        } else if take_resize_pending() {
-            state.update_terminal_size(terminal_size());
-            true
-        } else {
-            false
-        };
+        // SIGWINCH reports the local terminal. A telnet client reports its own
+        // between frames, below.
+        if !config.telnet && take_resize_pending() {
+            new_size = Some(terminal_size());
+        }
 
         buffer.clear();
-        if resized && config.clear_screen {
-            // The previous frame was drawn for the old terminal size. Clear the
-            // screen so a now-narrower (or shorter) frame cannot leave stale
-            // cells along the right edge or below the animation.
-            buffer.push_bytes(b"\x1b[2J");
+        if let Some(size) = new_size.take() {
+            reel.resize(size);
+            if config.clear_screen {
+                // The previous frame was drawn for the old terminal size. Clear
+                // the screen so a now-narrower (or shorter) frame cannot leave
+                // stale cells along the right edge or below the animation.
+                buffer.push_bytes(b"\x1b[0m\x1b[2J");
+            }
         }
-        buffer.push_frame_prefix(config.clear_screen);
-
-        renderer.render_frame(
+        reel.draw(
             &mut buffer,
-            &state,
-            render_loop.frame_index(),
+            render_loop.tick(),
             render_loop.elapsed_seconds(),
         );
         stdout.write_all(buffer.as_bytes())?;
-        stdout.flush()?;
         if let Some(benchmark) = &mut benchmark {
             benchmark.record_frame(buffer.as_bytes().len());
         }
 
-        if render_loop.finish_frame(frame_start, config.frame_limit) {
+        if render_loop.finish_frame(config.frame_limit) {
             return Ok(RunOutcome::Finished {
                 clear_screen: config.clear_screen,
                 benchmark: benchmark.map(BenchmarkTracker::finish),
             });
         }
 
-        // After the frame is out, drain any client input that arrived during
-        // it. Placed after the frame-limit check so finite runs (smoke tests,
-        // goldens) never depend on stdin state.
+        render_loop.wait_for_next_tick();
+
+        // Drain any client input that arrived during the frame. Placed after
+        // the frame-limit check so finite runs (smoke tests, goldens) never
+        // depend on stdin state.
         if let Some(input) = &mut telnet_input {
             match input.poll()? {
-                Some(SessionEvent::Resize(size)) => {
-                    state.update_terminal_size(size);
-                    telnet_resized = true;
-                }
+                Some(SessionEvent::Resize(size)) => new_size = Some(size),
                 Some(SessionEvent::Quit | SessionEvent::Disconnected) => {
                     return Ok(RunOutcome::Finished {
                         clear_screen: config.clear_screen,
@@ -412,7 +432,6 @@ fn show_intro(out: &mut impl Write, telnet: bool, clear_screen: bool) -> io::Res
         push_intro_countdown(&mut buffer, telnet, countdown_clock - k);
 
         out.write_all(buffer.as_bytes())?;
-        out.flush()?;
         thread::sleep(Duration::from_millis(400));
         if clear_screen {
             out.write_all(b"\x1b[H")?;
@@ -436,7 +455,6 @@ fn push_intro_countdown(out: &mut FrameBuffer, telnet: bool, count: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::animation::frame_count;
     use crate::terminal::TerminalType;
     use screen::Screen;
     use std::fmt::Write as _;

@@ -59,6 +59,8 @@ impl<'a> Screen<'a> {
                     self.column = 0;
                     1
                 }
+                // Terminals ignore the padding in a telnet newline.
+                0 => 1,
                 b' '..=b'~' | 0x80.. => {
                     let glyph = &rest[..glyph_len(rest)];
                     self.put(glyph);
@@ -68,6 +70,11 @@ impl<'a> Screen<'a> {
             };
             rest = &rest[used..];
         }
+    }
+
+    /// Whether a viewer sees no difference between the two.
+    pub(super) fn matches(&self, other: &Self) -> bool {
+        self.cells == other.cells
     }
 
     /// FNV-1a over every cell, row by row. It only has to notice an accidental
@@ -111,6 +118,7 @@ impl<'a> Screen<'a> {
         match bytes[end] {
             b'm' => self.color = parameters,
             b'H' => (self.row, self.column) = cursor_position(parameters),
+            b'C' => self.column += cursor_distance(parameters),
             b'K' if parameters.is_empty() => self.erase_to(self.row_start() + self.width),
             b'J' if parameters.is_empty() => self.erase_to(self.cells.len()),
             other => panic!(
@@ -144,6 +152,10 @@ fn cursor_position(parameters: &[u8]) -> (usize, usize) {
     (fields.next().unwrap_or(0), fields.next().unwrap_or(0))
 }
 
+fn cursor_distance(parameters: &[u8]) -> usize {
+    std::str::from_utf8(parameters).unwrap().parse().unwrap()
+}
+
 /// The UTF-8 block is three bytes; every other glyph, the CP437 block
 /// included, is one.
 fn glyph_len(bytes: &[u8]) -> usize {
@@ -156,7 +168,7 @@ fn different_encodings_of_one_picture_have_one_digest() {
     runs.draw(b"\x1b[H\x1b[41m  \x1b[42m\x1b[K\n\x1b[41m    ");
 
     let mut cells = Screen::new(4, 2);
-    cells.draw(b"\x1b[41m \x1b[41m \x1b[42m  \x1b[2;1H\x1b[41m  \x1b[J");
+    cells.draw(b"\x1b[41m \x1b[41m \x1b[42m  \x1b[2;1H\x1b[41m \x1b[1C  \x1b[2;2H\x1b[J");
     assert_eq!(runs.digest(), cells.digest());
 
     cells.draw(b"\x1b[1;2H\x1b[42m ");

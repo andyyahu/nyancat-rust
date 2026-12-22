@@ -52,7 +52,7 @@ measure() {
 
     env NO_COLOR= TERM="$term" valgrind --tool=callgrind \
         --callgrind-out-file="$out" --log-file="$log" \
-        "$BIN" --benchmark --frames "$FRAMES" --no-title --no-clear --no-counter "$@" \
+        "$BIN" --benchmark --frames "$FRAMES" "$@" \
         > /dev/null 2> /dev/null
 
     ir=$(sed -n 's/.*I  *refs:[ ]*//p' "$log" | tr -d ', ')
@@ -66,6 +66,14 @@ measure() {
     printf '| %s | %s | %s |\n' "$label" "$ir" "$((ir / FRAMES))"
 }
 
-measure "Xterm 256-color" xterm-256color
-measure "TrueColor" xterm-256color --truecolor
-measure "VT100 40x24" vt100 --width 40 --height 24
+complete_frames() {
+    measure "$@" --no-title --no-clear --no-counter
+}
+
+# What a user runs: one complete picture, then only what changes. The total
+# includes starting the process and working out the changes, once.
+measure "Session, Xterm 256-color" xterm-256color
+complete_frames "Complete frames, Xterm 256-color" xterm-256color
+complete_frames "Complete frames, TrueColor" xterm-256color --truecolor
+complete_frames "Complete frames, ANSI 16-color 40x24" ansi --width 40 --height 24
+complete_frames "Complete frames, ASCII" vt220

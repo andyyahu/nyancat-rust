@@ -19,7 +19,6 @@ impl FrameBuffer {
         &self.bytes
     }
 
-    #[cfg(test)]
     pub(super) fn into_bytes(self) -> Vec<u8> {
         self.bytes
     }
@@ -32,21 +31,28 @@ impl FrameBuffer {
         self.bytes.extend_from_slice(bytes);
     }
 
-    /// Appends `pattern` repeated `count` times. A run of identical cells thus
-    /// costs one fill instead of one `extend_from_slice` (memcpy) per cell; a
-    /// uniform pattern (e.g. the two-space block) collapses to a single memset.
-    pub(super) fn push_repeated(&mut self, pattern: &[u8], count: usize) {
-        if count == 0 || pattern.is_empty() {
-            return;
-        }
+    /// Appends the first `len` bytes of `padded` at the cost of copying an array
+    /// of a size known in advance.
+    #[inline]
+    pub(super) fn push_padded<const N: usize>(&mut self, (padded, len): (&[u8; N], usize)) {
+        let end = self.bytes.len() + len;
+        self.bytes.extend_from_slice(padded);
+        self.bytes.truncate(end);
+    }
 
-        if pattern.iter().all(|&byte| byte == pattern[0]) {
-            self.bytes
-                .resize(self.bytes.len() + count * pattern.len(), pattern[0]);
-        } else {
-            self.bytes.reserve(count * pattern.len());
-            for _ in 0..count {
-                self.bytes.extend_from_slice(pattern);
+    /// Appends `pattern` repeated `count` times. A run of identical cells thus
+    /// costs one fill instead of one `extend_from_slice` (memcpy) per cell. The
+    /// two-column blocks are a byte pair, which collapses to a single memset.
+    pub(super) fn push_repeated(&mut self, pattern: &[u8], count: usize) {
+        match pattern {
+            [byte, same] if byte == same => {
+                self.bytes.resize(self.bytes.len() + 2 * count, *byte);
+            }
+            _ => {
+                self.bytes.reserve(count * pattern.len());
+                for _ in 0..count {
+                    self.bytes.extend_from_slice(pattern);
+                }
             }
         }
     }
@@ -67,6 +73,15 @@ impl FrameBuffer {
         } else {
             self.push_bytes(b"\x1b[u");
         }
+    }
+
+    /// Moves the cursor to a zero-based line and column.
+    pub(super) fn push_cursor_position(&mut self, line: usize, column: usize) {
+        let _ = write!(self, "\x1b[{};{}H", line + 1, column + 1);
+    }
+
+    pub(super) fn push_cursor_right(&mut self, columns: usize) {
+        let _ = write!(self, "\x1b[{columns}C");
     }
 
     pub(super) fn push_spaces(&mut self, count: i32) {
@@ -96,7 +111,7 @@ mod tests {
         let mut naive = FrameBuffer::with_capacity(64);
 
         for (pattern, count) in [
-            (&b"  "[..], 5usize),                  // uniform -> memset fast path
+            (&b"  "[..], 5usize),                  // byte pair -> memset fast path
             (&b"\xdb\xdb"[..], 3),                 // uniform CP437 block
             (&b"\xe2\x96\x88\xe2\x96\x88"[..], 4), // multi-byte UTF-8 block
             (&b"  "[..], 0),                       // zero count
@@ -114,6 +129,17 @@ mod tests {
                 "pattern {pattern:?} x{count}"
             );
         }
+    }
+
+    #[test]
+    fn push_padded_leaves_the_padding_out() {
+        let mut buffer = FrameBuffer::with_capacity(0);
+
+        buffer.push_padded((b"ab\0\0", 2));
+        buffer.push_padded((b"\0\0\0\0", 0));
+        buffer.push_padded((b"cdef", 4));
+
+        assert_eq!(buffer.as_bytes(), b"abcdef");
     }
 
     #[test]
