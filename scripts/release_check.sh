@@ -11,6 +11,7 @@ golden_out="$work_dir/golden"
 default_out="$golden_out/default.out"
 normal_out="$golden_out/normal.out"
 telnet_out="$golden_out/telnet.out"
+service_out="$golden_out/telnet-service.out"
 truecolor_out="$golden_out/truecolor.out"
 crop_out="$golden_out/crop.out"
 benchmark_out="$golden_out/benchmark.out"
@@ -37,13 +38,6 @@ program_headers="$work_dir/program-headers.out"
 cleanup() {
     if [ -n "${signal_pid:-}" ]; then
         kill "$signal_pid" 2> /dev/null || true
-    fi
-    if [ -n "${pipe_signal_pid:-}" ]; then
-        kill -CONT "$pipe_signal_pid" 2> /dev/null || true
-        kill -KILL "$pipe_signal_pid" 2> /dev/null || true
-    fi
-    if [ -n "${pipe_reader_pid:-}" ]; then
-        kill "$pipe_reader_pid" 2> /dev/null || true
     fi
     rm -rf "$work_dir"
 }
@@ -117,7 +111,7 @@ sh -n scripts/release_archive.sh
 sh -n scripts/release_target.sh
 sh -n scripts/update_goldens.sh
 sh -n scripts/golden_outputs.sh
-PYTHONPYCACHEPREFIX="$work_dir/pycache" python3 -m py_compile scripts/pty_resize_smoke.py scripts/measure_session.py
+PYTHONPYCACHEPREFIX="$work_dir/pycache" python3 -m py_compile scripts/pty_resize_smoke.py scripts/pty_leave_smoke.py scripts/measure_session.py
 
 echo "== cargo package list =="
 cargo package --list --allow-dirty --locked > "$package_list"
@@ -131,6 +125,7 @@ check_contains "$package_list" "scripts/release_archive.sh" "package release arc
 check_contains "$package_list" "scripts/release_target.sh" "package release target helper"
 check_contains "$package_list" "scripts/release_check.sh" "package release check"
 check_contains "$package_list" "scripts/pty_resize_smoke.py" "package PTY resize smoke"
+check_contains "$package_list" "scripts/pty_leave_smoke.py" "package PTY leave smoke"
 check_contains "$package_list" "scripts/update_goldens.sh" "package goldens updater"
 check_contains "$package_list" "scripts/golden_outputs.sh" "package golden commands"
 check_contains "$package_list" "tests/telnet_socket.rs" "package telnet socket integration test"
@@ -213,36 +208,8 @@ if [ "$signal_status" -ne 143 ]; then
 fi
 check_contains "$signal_out" "${esc}[?25h${esc}[0m${esc}[?1049l" "signal-path terminal restore"
 
-# Closing stdout while another exit signal is pending must not let a nested
-# SIGPIPE replace the original signal's status. Stop the writer before closing
-# the FIFO reader so the SIGTERM is deterministically delivered first.
-pipe_signal_dir="$work_dir/pipe-signal"
-mkdir "$pipe_signal_dir"
-mkfifo "$pipe_signal_dir/stdout"
-cat "$pipe_signal_dir/stdout" > /dev/null &
-pipe_reader_pid=$!
-env NO_COLOR= TERM=xterm-256color "$BIN" --no-title --no-counter > "$pipe_signal_dir/stdout" &
-pipe_signal_pid=$!
-sleep 1
-kill -STOP "$pipe_signal_pid"
-kill -TERM "$pipe_reader_pid"
-set +e
-wait "$pipe_reader_pid"
-set -e
-pipe_reader_pid=
-kill -TERM "$pipe_signal_pid"
-kill -CONT "$pipe_signal_pid"
-set +e
-wait "$pipe_signal_pid"
-pipe_signal_status=$?
-set -e
-pipe_signal_pid=
-if [ "$pipe_signal_status" -ne 143 ]; then
-    echo "closed-pipe SIGTERM smoke exited $pipe_signal_status instead of 143" >&2
-    exit 1
-fi
-
 python3 scripts/pty_resize_smoke.py "$BIN"
+python3 scripts/pty_leave_smoke.py "$BIN"
 
 check_contains "$truecolor_out" "${esc}[s${esc}[u${esc}[48;2;0;49;105m" "truecolor frame prefix"
 check_contains "$truecolor_out" "${esc}[48;2;255;25;0m" "truecolor rainbow red"
@@ -253,6 +220,7 @@ check_absent "$benchmark_out" "You have nyaned for" "benchmark counter text"
 check_absent "$benchmark_err" "$esc" "terminal styling on redirected benchmark stderr"
 check_absent "$help_out" "$esc" "terminal styling on redirected help output"
 
+check_absent "$service_out" "${esc}[?1049" "alternate screen in a telnet session"
 check_contains "$telnet_out" "$telnet_iac_wont_echo" "telnet negotiation prefix"
 check_contains "$telnet_out" "${esc}[s${esc}[u${esc}[104m" "telnet ANSI frame prefix"
 check_char_count "$normal_out" '\000' 0 "normal NUL bytes"

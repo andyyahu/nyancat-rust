@@ -54,7 +54,7 @@ Then connect with:
 telnet localhost 23
 ```
 
-Press `q` or Ctrl-C to leave; the server then restores your terminal before it closes the connection. Closing the connection from the client side (`^]` then `quit`) also works, but leaves the terminal on the alternate screen with the cursor hidden until you run `reset`.
+Press `q` or Ctrl-C to leave; the server then restores your terminal before it closes the connection. Closing the connection from the client side (`^]` then `quit`) also works, but the server cannot tidy up after that: the last picture stays on the screen and the cursor stays hidden until you run `reset`.
 
 Example systemd service files are included in the `systemd/` directory.
 The supplied service expects the executable at `/usr/bin/nyancat`; adjust
@@ -173,9 +173,10 @@ scripts/release_archive.sh
 - `src/render/` - The pictures, what the terminal still needs of them, palettes, the frame clock, and benchmark accounting
 - `src/telnet.rs` - Telnet negotiation
 - `src/terminal.rs` - Terminal size and type detection
+- `src/output.rs` - Everything written to stdout, and what a failed write means
 - `src/runtime.rs` - Exit and signal handling
 - `src/sys.rs` - Unix FFI bindings
-- `scripts/` - Release verification, PTY smoke, and benchmark helpers
+- `scripts/` - Release verification, PTY smokes, and benchmark helpers
 - `tests/` - Loopback telnet and process-level CLI integration tests, byte-exact golden outputs, and the animation baseline
 - `systemd/` - Systemd service files for telnet server integration
 

@@ -2,12 +2,14 @@ use std::ffi::c_void;
 use std::io;
 use std::net::TcpStream;
 use std::os::fd::{AsFd, BorrowedFd};
+use std::ptr;
 use std::time::Duration;
 
 const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
-const SIGPIPE: i32 = 13;
+const SIGQUIT: i32 = 3;
 const SIGTERM: i32 = 15;
+const SIGTSTP: i32 = PLATFORM.sigtstp;
 const SIGWINCH: i32 = PLATFORM.sigwinch;
 const POLLIN: i16 = 0x001;
 const POLLOUT: i16 = 0x004;
@@ -15,12 +17,14 @@ const POLLERR: i16 = 0x008;
 const POLLHUP: i16 = 0x010;
 const POLLNVAL: i16 = 0x020;
 const SIG_DFL: usize = 0;
-const SIG_IGN: usize = 1;
 const SIG_ERR: usize = usize::MAX;
 
 /// Values that differ between platforms and that std does not expose.
 struct Platform {
+    sigtstp: i32,
     sigwinch: i32,
+    sig_block: i32,
+    sig_unblock: i32,
     tiocgwinsz: IoctlRequest,
 }
 
@@ -45,7 +49,10 @@ const PLATFORM: Platform = if cfg!(any(target_os = "linux", target_os = "android
     // The architectures that use the kernel's generic numbers. MIPS, PowerPC
     // and SPARC have their own.
     Platform {
+        sigtstp: 20,
         sigwinch: 28,
+        sig_block: 0,
+        sig_unblock: 1,
         tiocgwinsz: 0x5413,
     }
 } else if cfg!(any(
@@ -57,7 +64,10 @@ const PLATFORM: Platform = if cfg!(any(target_os = "linux", target_os = "android
     target_os = "dragonfly"
 )) {
     Platform {
+        sigtstp: 18,
         sigwinch: 28,
+        sig_block: 1,
+        sig_unblock: 2,
         tiocgwinsz: 0x4008_7468,
     }
 } else {
@@ -102,7 +112,8 @@ pub enum StdinRead {
 pub enum Signal {
     Hangup,
     Interrupt,
-    Pipe,
+    Quit,
+    Suspend,
     Terminate,
     WindowChanged,
 }
@@ -112,7 +123,8 @@ impl Signal {
         match self {
             Self::Hangup => SIGHUP,
             Self::Interrupt => SIGINT,
-            Self::Pipe => SIGPIPE,
+            Self::Quit => SIGQUIT,
+            Self::Suspend => SIGTSTP,
             Self::Terminate => SIGTERM,
             Self::WindowChanged => SIGWINCH,
         }
@@ -159,11 +171,19 @@ struct PollFd {
     revents: i16,
 }
 
+/// Room for a `sigset_t`, which only libc ever looks into. The largest are the
+/// 128 bytes of glibc and musl.
+#[repr(C, align(8))]
+struct SignalSet([u8; 128]);
+
 unsafe extern "C" {
     fn ioctl(fd: i32, request: IoctlRequest, ...) -> i32;
     fn poll(fds: *mut PollFd, nfds: PollNfds, timeout: i32) -> i32;
     fn signal(signum: i32, handler: usize) -> usize;
     fn raise(signum: i32) -> i32;
+    fn sigemptyset(set: *mut SignalSet) -> i32;
+    fn sigaddset(set: *mut SignalSet, signum: i32) -> i32;
+    fn sigprocmask(how: i32, set: *const SignalSet, old: *mut SignalSet) -> i32;
     fn write(fd: i32, buf: *const c_void, count: usize) -> isize;
     fn read(fd: i32, buf: *mut c_void, count: usize) -> isize;
     fn _exit(status: i32) -> !;
@@ -243,15 +263,15 @@ pub fn read_stdin(buffer: &mut [u8]) -> io::Result<StdinRead> {
 }
 
 /// Writes `data` to stdout for the signal path, giving up as soon as stdout
-/// accepts no more bytes for `stall_timeout`. A plain blocking write here would
+/// accepts no more bytes for `stall_timeout`. Returns whether all of it went out. A plain blocking write here would
 /// pin the process inside its own exit handler whenever the reader has stopped
 /// draining (a stalled telnet peer, a frozen terminal). Only poll(2) and
 /// write(2) are used, both of which are async-signal-safe.
-pub fn write_stdout_raw(data: &[u8], stall_timeout: PollTimeout) {
+pub fn write_stdout_raw(data: &[u8], stall_timeout: PollTimeout) -> bool {
     let mut remaining = data;
     while !remaining.is_empty() {
         if !stdout_writable_within(stall_timeout) {
-            break;
+            return false;
         }
         let written = unsafe {
             write(
@@ -261,10 +281,11 @@ pub fn write_stdout_raw(data: &[u8], stall_timeout: PollTimeout) {
             )
         };
         if written <= 0 {
-            break;
+            return false;
         }
         remaining = &remaining[written as usize..];
     }
+    true
 }
 
 /// Reports whether stdout will take bytes within `timeout`. An interrupted or
@@ -281,10 +302,10 @@ fn stdout_writable_within(timeout: PollTimeout) -> bool {
     rc > 0 && (fds.revents & POLLOUT) != 0
 }
 
-/// Bounds how long a blocking write to the socket behind stdout may wait for
-/// the peer to accept more bytes. Once the wait exceeds `timeout` the write
-/// fails with `WouldBlock` instead of sleeping until the peer drains. Fails
-/// (typically `ENOTSOCK`) when stdout is not a socket.
+/// Bounds how long a write to the socket behind stdout may wait for the peer
+/// to accept more bytes. Once the wait exceeds `timeout` the write fails with
+/// `WouldBlock` instead of sleeping until the peer drains. Fails (typically
+/// `ENOTSOCK`) when stdout is not a socket.
 pub fn set_stdout_send_timeout(timeout: Duration) -> io::Result<()> {
     set_send_timeout(io::stdout().as_fd(), timeout)
 }
@@ -296,19 +317,31 @@ fn set_send_timeout(fd: BorrowedFd<'_>, timeout: Duration) -> io::Result<()> {
     // timeval layout out of this file; `TcpStream` is only the handle type,
     // and the option applies to any socket family.
     let socket = TcpStream::from(fd.try_clone_to_owned()?);
-    socket.set_write_timeout(Some(timeout))
+    socket.set_write_timeout(Some(timeout))?;
+    // On a socket that its previous owner used without blocking, the first
+    // full buffer would look like a timeout that has run out.
+    socket.set_nonblocking(false)
 }
 
-pub fn ignore_signal(signal_kind: Signal) -> bool {
-    let previous = unsafe { signal(signal_kind.number(), SIG_IGN) };
-    previous != SIG_ERR
-}
-
-/// Restores the default action and queues the signal again. The caller must
-/// return from its handler so the currently blocked signal can be delivered.
+/// Restores the default action and queues the signal again. It is blocked while
+/// its handler runs, so it takes effect when that returns, or in
+/// `deliver_pending`.
 pub fn reraise_with_default(signal_number: i32) -> bool {
     let previous = unsafe { signal(signal_number, SIG_DFL) };
     previous != SIG_ERR && unsafe { raise(signal_number) } == 0
+}
+
+/// Lets through a signal that waits because its own handler is running, and
+/// returns once that signal has had its effect. For a stop signal that is when
+/// the process has been continued. Async-signal-safe.
+pub fn deliver_pending(signal_number: i32) {
+    let mut set = SignalSet([0; 128]);
+    unsafe {
+        sigemptyset(&mut set);
+        sigaddset(&mut set, signal_number);
+        sigprocmask(PLATFORM.sig_unblock, &set, ptr::null_mut());
+        sigprocmask(PLATFORM.sig_block, &set, ptr::null_mut());
+    }
 }
 
 pub fn exit(status: i32) -> ! {
@@ -327,7 +360,8 @@ mod tests {
     fn signal_numbers_match_existing_unix_values() {
         assert_eq!(Signal::Hangup.number(), SIGHUP);
         assert_eq!(Signal::Interrupt.number(), SIGINT);
-        assert_eq!(Signal::Pipe.number(), SIGPIPE);
+        assert_eq!(Signal::Quit.number(), SIGQUIT);
+        assert_eq!(Signal::Suspend.number(), SIGTSTP);
         assert_eq!(Signal::Terminate.number(), SIGTERM);
         assert_eq!(Signal::WindowChanged.number(), SIGWINCH);
     }
@@ -347,7 +381,9 @@ mod tests {
     #[test]
     fn send_timeout_fails_writes_to_a_peer_that_never_reads() {
         let (mut writer, _unread_peer) = UnixStream::pair().unwrap();
-        set_send_timeout(writer.as_fd(), Duration::from_millis(50)).unwrap();
+        writer.set_nonblocking(true).unwrap();
+        let timeout = Duration::from_millis(50);
+        set_send_timeout(writer.as_fd(), timeout).unwrap();
 
         let started = Instant::now();
         let chunk = [0u8; 16 * 1024];
@@ -362,6 +398,7 @@ mod tests {
         };
 
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(started.elapsed() >= timeout);
     }
 
     #[test]

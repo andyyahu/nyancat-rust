@@ -1,6 +1,6 @@
 use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH};
+use crate::output::{EarlyEnd, Output};
 use std::fmt;
-use std::io::{self, Write};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -684,11 +684,11 @@ fn usage_text_with_style(program: &str, styled: bool) -> String {
     usage
 }
 
-pub(crate) fn print_usage(program: &str, styled: bool) -> io::Result<()> {
+pub(crate) fn print_usage(program: &str, styled: bool) -> Result<(), EarlyEnd> {
     write_stdout(&usage_text_with_style(program, styled))
 }
 
-pub(crate) fn print_version() -> io::Result<()> {
+pub(crate) fn print_version() -> Result<(), EarlyEnd> {
     write_stdout(&version_text())
 }
 
@@ -699,10 +699,8 @@ fn version_text() -> String {
 /// `print!` panics when stdout rejects the write, which turns `--help | head`
 /// racing a closed pipe, or a full disk, into exit status 101. Report the
 /// failure to the caller instead so it can apply the normal exit policy.
-fn write_stdout(text: &str) -> io::Result<()> {
-    let mut stdout = io::stdout().lock();
-    stdout.write_all(text.as_bytes())?;
-    stdout.flush()
+fn write_stdout(text: &str) -> Result<(), EarlyEnd> {
+    Output::to_terminal()?.send(text.as_bytes())
 }
 
 #[cfg(test)]

@@ -4,16 +4,16 @@ This document records what this program is meant to be, which module owns what, 
 
 ## What Nyancat Is
 
-Twelve pictures in a loop, shown on time, on a terminal that is borrowed and handed back as it was. The points marked *(target)* describe where the program is going, not what it does today; `ROADMAP.md` lists them.
+Twelve pictures in a loop, shown on time, on a terminal that is borrowed and handed back as it was. A point marked *(target)* describes where the program is going, not what it does today; `ROADMAP.md` lists those.
 
 - **The cat** is always the same twelve pictures. They do not change while it runs, so working out once what differs from each to the next is enough, and only that needs to travel.
 - **The clock** decides which picture shows. A program that has fallen behind jumps to the right picture instead of playing the ones it missed, so delays never add up.
-- **The terminal** is borrowed, and only what can be returned may be borrowed. A local and a telnet session are the same thing; they differ only in how the size and the wish to leave arrive *(target)*.
+- **The terminal** is borrowed, and only what can be returned may be borrowed. A local and a telnet session are the same thing; they differ only in which screen can be returned, and in how the size and the wish to leave arrive.
 
 Three things the original does stay, because they are right and not because they are original:
 
 - **A disturbed picture heals by itself.** When other output lands on the screen, the animation is whole again within one loop, without anyone asking for it.
-- **A telnet session stays out of the alternate screen** *(target)*. A client that hangs up can no longer be sent anything, so that screen is something the server cannot be sure to return.
+- **A telnet session stays out of the alternate screen.** A client that hangs up can no longer be sent anything, so that screen is something the server cannot be sure to return.
 - **"You have nyaned for ... seconds!"** is not one of the twelve pictures, but it is part of the joke. It only travels when the number changes.
 
 ## Yardstick
@@ -37,7 +37,7 @@ Upstream is where the cat came from. It is not a reference for behavior here. A 
 
 ## Startup
 
-`main.rs` owns process orchestration and should stay thin; new behavior usually belongs in the module that owns the domain. Its order matters in two places. Telnet negotiation runs before `runtime::TerminalSession` exists, while nothing on the terminal has been changed that would need restoring. Benchmark reports and runtime errors are printed only after the session has restored the terminal, so they do not vanish with the alternate screen.
+`main.rs` owns process orchestration and should stay thin; new behavior usually belongs in the module that owns the domain. Its order matters in two places. Telnet negotiation runs before `runtime::TerminalSession` exists, while nothing on the terminal has been changed that would need restoring. Benchmark reports and runtime errors are printed after `play` returns. The session is over by then and the terminal restored, so they do not vanish with the alternate screen.
 
 ## Module Boundaries
 
@@ -46,8 +46,8 @@ Upstream is where the cat came from. It is not a reference for behavior here. A 
 | `animation.rs` | Raw frame data, frame dimensions, `FrameSymbol`, and frame symbol accessors. |
 | `cli.rs` | `Config`, crop option types, CLI actions, CLI errors, and option parsing. |
 | `terminal.rs` | Positive terminal size type, terminal size detection adapter, and terminal type classification. |
-| `telnet.rs` | Telnet parser, negotiation state, byte-source abstraction, negotiated terminal metadata, mid-session input draining (`SessionInput`), and the write stall timeout policy. |
-| `render.rs` | Render orchestration, `RenderState`, turning pictures and changes into escape sequences (`Renderer`), the counter, intro output, and `RunOutcome`. |
+| `telnet.rs` | Telnet parser, negotiation state, byte-source abstraction, negotiated terminal metadata, and mid-session input draining (`SessionInput`). |
+| `render.rs` | Render orchestration, `RenderState`, turning pictures and changes into escape sequences (`Renderer`), the counter, and intro output. |
 | `render/picture.rs` | What the animation looks like, without any terminal: which symbol each cell of each picture shows, and which cells change between two of them. |
 | `render/reel.rs` | What the terminal already shows and what it needs next: the precomputed updates, and when a complete picture is due instead. |
 | `render/palette.rs` | Terminal-specific palette tables and O(1) lookup of the bytes for a symbol. |
@@ -55,7 +55,8 @@ Upstream is where the cat came from. It is not a reference for behavior here. A 
 | `render/render_loop.rs` | The clock: which tick is due, sleeping until the next one, and frame-limit tracking. |
 | `render/benchmark.rs` | Benchmark frame accounting and stable report formatting. |
 | `render/screen.rs` | Test only: reads rendered bytes back into cells and colors, for the animation baseline and for comparing updates with complete pictures. |
-| `runtime.rs` | Terminal restore sequences, signal handlers, resize flag, and session RAII guard. |
+| `output.rs` | Everything that is written to stdout: one unbuffered write per call, how long to wait for a telnet client that stopped reading, and what a failed write means (`EarlyEnd`). |
+| `runtime.rs` | The loan: which terminal modes a session borrows (`Loan`), taking them and handing them back (`TerminalSession`), how a session hears from its viewer (`Viewer`), and the signal handlers, which do the same when a session is cut short. |
 | `sys.rs` | Everything that differs between platforms: the platform number table, Unix FFI declarations, and safe wrappers for signals, typed poll/read outcomes, write, ioctl, the stdout send timeout, and `_exit`. |
 | `main.rs` | Process-level composition and exit-code decisions. |
 
@@ -65,13 +66,13 @@ CLI arguments become `cli::Config`. `main.rs` combines `Config`, terminal metada
 
 - `render::Palette`
 - `render::RenderState`
-- `render::run(config, state, palette)`
+- `render::run(config, state, palette, viewer, session)`
 
 `render::run` repeatedly:
 
-1. Takes over a new terminal size after a resize signal (local SIGWINCH) or, in telnet mode, after a NAWS update drained from the client between frames.
+1. Takes over the new terminal size if `Viewer` reported one: after SIGWINCH locally, after a NAWS update from a telnet client.
 2. Asks `Reel::draw` for the bytes that bring the terminal to the picture of the current tick, in a reusable `render::frame_buffer::FrameBuffer`.
-3. Writes them with one system call, or returns `RunOutcome` after the last frame.
+3. Writes them with one system call. After the last frame it returns.
 4. Lets `RenderLoop` sleep until the next tick is due. Tick `n` belongs to the moment `n * delay` after the start; after a stall the tick is the one the clock has reached.
 
 `Reel` draws in one of two ways:
@@ -95,13 +96,21 @@ The geometric crop options (`--min-rows`, `--max-rows`, `--min-cols`, `--max-col
 
 ## Runtime And Signals
 
-Normal execution and unwinding panics restore the terminal through `TerminalSession` drop. Signal paths cannot rely on unwinding, so they use raw async-signal-compatible output. `SIGHUP`, `SIGINT`, `SIGPIPE`, and `SIGTERM` all restore first; hangup, interrupt, and terminate are then re-raised with their default action so callers observe the conventional signal status, while broken pipe exits successfully.
+`Loan` says what a session borrows and has both sequences, the one that takes it and the one that hands it back, so a mode cannot be added to one and forgotten in the other. `TerminalSession::enter` sends the first; a session that exists is a terminal on loan. Normal execution and unwinding panics hand it back when the session is dropped. Signal paths cannot rely on unwinding, so they do the same with raw async-signal-safe output. `SIGHUP`, `SIGINT`, `SIGQUIT`, and `SIGTERM` all restore first and are then re-raised with their default action, so callers observe the conventional signal status.
 
-That `SIGPIPE` exit only applies while the animation is running. Once the run has ended, `TerminalSession` drop ignores `SIGPIPE` before it writes the restore sequence. A run that ended on a write error usually leaves a dead reader behind, and without this the restore write would raise `SIGPIPE` and the handler would exit successfully before the error was ever reported.
+`SIGPIPE` has no handler. Rust's runtime ignores it, so a closed pipe is a write error like any other and takes the same way out: the run ends, `TerminalSession` restores, and `main.rs` picks the exit status. A handler would end the process from inside a write and compete with that decision.
 
-The signal-path restore write is bounded. The handler waits at most one second for stdout to become writable before each write, so a reader that has stopped draining (a stalled telnet peer, a frozen terminal) cannot hold the process inside its own exit handler. When stdout stays blocked the restore sequence is skipped and the signal still ends the process with its conventional status.
+Ctrl-Z hands the terminal back as well, before the process stops with the default action, and borrows it anew when the process is continued. All of it happens inside the `SIGTSTP` handler, which unblocks its own signal and so stops in the middle of itself. That puts the new entry sequence ahead of the rest of a frame that was cut short, and it needs no `SIGCONT` handler, which would never run where nobody can continue the process: the kernel does not stop it then, and the handler just runs through. `BORROWED` records whether the terminal is on loan, so that a stopped process that is killed does not write to a terminal the shell has been using since. A resume counts as a resize, because a stopped process is not told about a new window size and the screen is empty anyway.
 
-In clear-screen mode the animation runs on the **alternate screen buffer** (`\x1b[?1049h` at startup, `\x1b[?1049l` on restore), so the terminal's prior contents and scrollback are restored on exit instead of being cleared.
+The signal-path restore write is bounded. The handler waits at most one second for stdout to become writable before each write and gives up after the first that does not, so a reader that has stopped draining (a stalled telnet peer, a frozen terminal) cannot hold the process inside its own handler. When stdout stays blocked the restore sequence is skipped and the signal still ends or stops the process with its conventional status.
+
+Which screen a session borrows depends on whether it can be returned:
+
+- **Local:** the alternate screen, with the cursor hidden. The user's own screen comes back with everything on it.
+- **Telnet:** the screen in use, wiped, with the cursor hidden. Leaving wipes it again. A client that hangs up instead keeps the last picture, a hidden cursor and the title, on a screen where their shell goes on. The alternate screen would keep them until a `reset`. Every telnet frame also ends with the colors reset, because it may be the last one to arrive.
+- **`--no-clear`:** none. The picture is drawn at the cursor, which stays visible.
+
+The window title is saved on the terminal's own stack before it is set (`\x1b[22;0t`, `\x1b[23;0t` on return). Terminals without that stack keep the new title until something sets another, which most shell prompts do. The window name in `screen` and `tmux` (`\x1bk`) is not touched: nothing can save it, and a terminal that does not know the sequence prints the text onto the user's screen.
 
 The resize signal path only sets an atomic flag. The render loop consumes that flag, recalculates crop bounds in normal code, and (in clear-screen mode) clears the screen for that one frame so a now-narrower or shorter animation cannot leave stale cells from the previous terminal size along the right edge or below the cat.
 
@@ -115,15 +124,15 @@ Telnet support is intentionally synchronous:
 - `TimeoutReader` is the production stdin/poll source.
 - Negotiation parses through a `SessionInput` and returns it with the terminal metadata (`TelnetSession`). Bytes the reader had already fetched when negotiation ended are fed through it first, so a window-size update that arrives with the handshake sizes the very first frame and a command split across the end of negotiation is still framed correctly.
 - `SessionInput` drains client bytes between frames after negotiation: bounded mid-session NAWS updates reflow the animation (with the same one-shot screen clear as a local resize), EOF ends the session cleanly, and genuine poll/read failures propagate as I/O errors. Reads are capped per frame so a flooding client cannot starve rendering.
-- `SessionInput` also lets the user leave from the keyboard: `q`, `Q`, Ctrl-C (sent as a plain `0x03` byte by a client in character mode) or a telnet Interrupt Process command ends the run like a reached frame limit, so the terminal is restored before the connection closes. Only plain data bytes count as keys; the same values inside commands, options, and subnegotiation payloads do not. A key seen during negotiation is remembered and acted on at the first drain, which also means a key pressed during the intro takes effect once the countdown ends. This exit exists because it is the only one the server can clean up after: when the user closes the connection in their own client (`^]quit`), the restore sequence cannot be delivered and their terminal stays on the alternate screen with the cursor hidden.
+- `SessionInput` also lets the user leave from the keyboard: `q`, `Q`, Ctrl-C (sent as a plain `0x03` byte by a client in character mode) or a telnet Interrupt Process command ends the run like a reached frame limit, so the terminal is restored before the connection closes. Only plain data bytes count as keys; the same values inside commands, options, and subnegotiation payloads do not. A key seen during negotiation is remembered and acted on at the first drain, which also means a key pressed during the intro takes effect once the countdown ends. This exit exists because it is the only one the server can clean up after: when the user closes the connection in their own client (`^]quit`), the restore sequence cannot be delivered.
 
-Writes are bounded as well. When stdout is a socket, telnet startup arms a 30-second send timeout on it (`SO_SNDTIMEO`, set through std in `sys.rs`). A client that stays connected but accepts no bytes for that long makes the pending write fail; the session then ends as a clean disconnect and frees its slot in the supervisor's connection budget instead of blocking in `write` indefinitely. The clock only runs while a write is waiting, so a slow client that still drains is unaffected, and any partial progress restarts it. When stdout is not a socket there is nothing to arm and writes block as before.
+Writes are bounded as well. When stdout is a socket, `Output` arms a 30-second send timeout on it (`SO_SNDTIMEO`, set through std in `sys.rs`) and makes it block, in case the supervisor used it without. A client that stays connected but accepts no bytes for that long makes the pending write fail; the session then ends as a clean disconnect and frees its slot in the supervisor's connection budget instead of blocking in `write` indefinitely. `Output` remembers that and sends this client nothing more, which would only wait out the timeout again. The clock only runs while a write is waiting, so a slow client that still drains is unaffected, and any partial progress restarts it. When stdout is not a socket there is nothing to arm and writes block as before.
 
 Do not introduce async unless the deployment model changes. The current tool speaks telnet over stdin/stdout for socket activation, inetd, or similar supervisors.
 
 ## Error Policy
 
-Use `io::Result` where the domain is already I/O-bound. Add an app-level error enum only if errors need shared semantics across runtime, telnet, rendering, and CLI boundaries.
+Use `io::Result` where the domain is already I/O-bound. The one meaning that all modules share is why the output ends early, `output::EarlyEnd`: the viewer left, or something failed. It is decided where the error happens, because only there it is known what was being done and for whom. `main.rs` turns it into the exit status without looking at error kinds. Do not grow it into an app-level error type.
 
 Current process policy:
 
@@ -179,7 +188,7 @@ A session in xterm-256color at the default pace, release build, `5b56aa4` and `c
 - **Output is pinned in two layers.** `tests/animation_baseline.txt` pins the pictures: every frame in every palette, at a size that shows the rainbow tail, and the default pace. It compares cells and colors, so the encoding may change while the cat may not. `tests/golden/` pins whole outputs byte for byte, including a plain `nyancat` and the command in the systemd unit. Both are this project's own data. For a deliberate change, run `scripts/update_goldens.sh` and check in the diff that only what you meant to change has changed.
 - **Golden commands are defined once,** in `scripts/golden_outputs.sh`, for the updater, the gate and the macOS job.
 - **Tests spell out the sequences they expect** instead of importing them from the code under test, which would make them agree with any mistake.
-- **The PTY smoke resizes a real controlling terminal.** Do not replace it with a manually delivered signal, which would bypass the kernel's resize path.
+- **The PTY smokes use a real controlling terminal.** One resizes it, the other leaves nyancat from the keyboard as the job of a small job-control shell, and checks which terminal modes are left behind. Do not replace either with manually delivered signals, which would bypass the kernel's side of it.
 - **A stalled client is a Unix socket pair,** because its buffer fills predictably. The 30-second send timeout is tested on the socket option with a short timeout instead of waiting it out.
 - Keep network tests on loopback with ephemeral ports.
 - New process-level checks go into `tests/`, where every platform's `cargo test` runs them.
@@ -191,7 +200,7 @@ A session in xterm-256color at the default pace, release build, `5b56aa4` and `c
 - Keep raw frame strings inside `animation.rs`.
 - Open a new platform by adding its numbers to `PLATFORM` in `sys.rs`, from that platform's own headers.
 - Keep unsafe code inside `sys.rs`. This is compiler-enforced: the crate root carries `#![deny(unsafe_code)]` and only `mod sys` is `#[allow(unsafe_code)]`.
-- Keep terminal cleanup behavior centralized in `runtime.rs`.
+- Borrow another terminal mode only in `Loan`, and only if it can be handed back.
 - Keep telnet parser/state logic independently testable.
 - Update `ARCHITECTURE.md` when a module takes on a new responsibility.
 - Update `ROADMAP.md` when a deferred technical direction becomes accepted project scope.

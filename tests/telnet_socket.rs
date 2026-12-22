@@ -17,8 +17,9 @@ const IP: u8 = 244;
 const TTYPE: u8 = 24;
 const NAWS: u8 = 31;
 const FRAME_PREFIX: &[u8] = b"\x1b[u";
-const ALTERNATE_SCREEN_ENTRY: &[u8] = b"\x1b[?1049h";
-const TERMINAL_RESTORE: &[u8] = b"\x1b[?25h\x1b[0m\x1b[?1049l";
+const TERMINAL_ENTRY: &[u8] = b"\x1b[H\x1b[2J\x1b[?25l";
+const TERMINAL_RESTORE: &[u8] = b"\x1b[?25h\x1b[0m\x1b[H\x1b[2J";
+const ALTERNATE_SCREEN: &[u8] = b"\x1b[?1049";
 const TELNET_NEWLINE: &[u8] = b"\r\0\n";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -88,18 +89,20 @@ fn spawn_telnet_on(server: TcpStream) -> io::Result<ChildGuard> {
     spawn_telnet_child(child_stdin, child_stdout, &[])
 }
 
-/// Like `spawn_telnet`, but over a Unix socket pair. A full Unix socket
-/// buffer blocks every further write regardless of size, which makes a
-/// stalled peer deterministic; a full TCP buffer can still absorb a few
-/// trailing bytes into its last queued segment.
-fn spawn_telnet_over_unix_socket(extra_args: &[&str]) -> io::Result<(ChildGuard, UnixStream)> {
+/// Like `spawn_telnet`, but over a Unix socket pair and without a pause
+/// between frames, so that the socket buffer is full almost immediately once
+/// nobody reads. A full Unix socket buffer blocks every further write
+/// regardless of size, which makes a stalled peer deterministic; a full TCP
+/// buffer can still absorb a few trailing bytes into its last queued segment.
+fn spawn_unthrottled_telnet(non_blocking: bool) -> io::Result<(ChildGuard, UnixStream)> {
     let (client, server) = UnixStream::pair()?;
     client.set_read_timeout(Some(READ_POLL_INTERVAL))?;
     client.set_write_timeout(Some(TEST_TIMEOUT))?;
+    server.set_nonblocking(non_blocking)?;
 
     let child_stdin: OwnedFd = server.try_clone()?.into();
     let child_stdout: OwnedFd = server.into();
-    let child = spawn_telnet_child(child_stdin, child_stdout, extra_args)?;
+    let child = spawn_telnet_child(child_stdin, child_stdout, &["--benchmark"])?;
 
     Ok((child, client))
 }
@@ -130,10 +133,10 @@ fn spawn_telnet_child(
     Ok(ChildGuard { child })
 }
 
-/// Like `spawn_telnet`, but drawing on the alternate screen with the cursor
-/// hidden, as a deployed session does. The other tests pass `--no-clear`,
-/// which leaves nothing on the client's terminal to restore.
-fn spawn_alternate_screen_telnet() -> io::Result<(ChildGuard, TcpStream)> {
+/// Like `spawn_telnet`, but taking over the client's screen and cursor, as a
+/// deployed session does. The other tests pass `--no-clear`, which leaves
+/// nothing on the client's terminal to restore.
+fn spawn_full_screen_telnet() -> io::Result<(ChildGuard, TcpStream)> {
     let (client, server) = loopback_connection()?;
     let child_stdin: OwnedFd = server.try_clone()?.into();
     let child_stdout: OwnedFd = server.into();
@@ -395,9 +398,7 @@ fn client_half_close_ends_unbounded_session_cleanly() -> io::Result<()> {
 #[test]
 fn sigterm_ends_session_whose_client_stopped_reading() -> io::Result<()> {
     let deadline = Instant::now() + TEST_TIMEOUT;
-    // Benchmark pacing writes frames back to back, so the socket buffer fills
-    // and the child blocks in write() almost immediately once nobody reads.
-    let (mut child, mut client) = spawn_telnet_over_unix_socket(&["--benchmark"])?;
+    let (mut child, mut client) = spawn_unthrottled_telnet(false)?;
     client.write_all(&initial_handshake())?;
 
     let mut output = Vec::new();
@@ -414,6 +415,28 @@ fn sigterm_ends_session_whose_client_stopped_reading() -> io::Result<()> {
         "stalled telnet child did not die from SIGTERM: {status}"
     );
     drop(client);
+
+    Ok(())
+}
+
+/// An asynchronous supervisor may hand over a socket that does not block. A
+/// full buffer is no sign of a stalled client there, only of a slow one.
+#[test]
+fn a_slow_client_on_a_non_blocking_socket_stays_connected() -> io::Result<()> {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let (mut child, mut client) = spawn_unthrottled_telnet(true)?;
+    client.write_all(&initial_handshake())?;
+
+    let mut output = Vec::new();
+    read_until_contains(&mut client, &mut output, FRAME_PREFIX, deadline)?;
+    thread::sleep(STALL_SETTLE_TIME);
+    let ended = child.child.try_wait()?;
+    assert!(ended.is_none(), "the session ended by itself: {ended:?}");
+
+    client.write_all(b"q")?;
+    drain_before(&mut client, &mut output, deadline)?;
+    let (status, _) = child.wait_before(deadline)?;
+    assert!(status.success(), "telnet child exited with {status}");
 
     Ok(())
 }
@@ -456,11 +479,11 @@ fn quit_keys_end_the_session_and_restore_the_client_terminal() -> io::Result<()>
         ("IAC IP", &[IAC, IP]),
     ] {
         let deadline = Instant::now() + TEST_TIMEOUT;
-        let (mut child, mut client) = spawn_alternate_screen_telnet()?;
+        let (mut child, mut client) = spawn_full_screen_telnet()?;
         client.write_all(&initial_handshake())?;
 
         let mut output = Vec::new();
-        read_until_contains(&mut client, &mut output, ALTERNATE_SCREEN_ENTRY, deadline)?;
+        read_until_contains(&mut client, &mut output, TERMINAL_ENTRY, deadline)?;
         client.write_all(key)?;
 
         // The client keeps its side open: the session has to end by itself,
@@ -481,6 +504,11 @@ fn quit_keys_end_the_session_and_restore_the_client_terminal() -> io::Result<()>
         assert!(
             output.ends_with(TERMINAL_RESTORE),
             "{label}: the session did not end with the terminal restore sequence"
+        );
+        // A client that hangs up instead could never be brought back from it.
+        assert!(
+            !contains(&output, ALTERNATE_SCREEN),
+            "{label}: the session used the alternate screen"
         );
     }
 

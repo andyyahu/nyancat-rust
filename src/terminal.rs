@@ -54,10 +54,6 @@ impl TerminalSize {
         Some(Self { width, height })
     }
 
-    pub(crate) fn with_width(self, width: u16) -> Self {
-        Self::new(width, self.height.get())
-    }
-
     pub(crate) const fn width(self) -> i32 {
         self.width.get() as i32
     }
@@ -171,10 +167,6 @@ mod tests {
     #[test]
     fn terminal_size_defaults_to_standard_dimensions() {
         assert_eq!(TerminalSize::default(), TerminalSize::new(80, 24));
-        assert_eq!(
-            TerminalSize::new(80, 24).with_width(40),
-            TerminalSize::new(40, 24)
-        );
         assert_eq!(TerminalSize::new(80, 24).width(), 80);
         assert_eq!(TerminalSize::new(80, 24).height(), 24);
         assert_eq!(
