@@ -43,6 +43,25 @@ git push origin vX.Y.Z
 
 Pushing the tag builds the Linux archive and publishes it with a `SHA256SUMS` file. Archives only come from that workflow, never from a local build, which may pick up flags such as `target-cpu=native` from `.cargo/config.toml`. A failed run leaves at most a draft and can be repeated. A published release is never replaced, so push the tag only after everything above is done.
 
+Follow the run until it has published. It takes a few seconds to appear, and `RUN_ID` is the number that the first command lists:
+
+```bash
+gh run list -R andyyahu/nyancat-rust --workflow release.yml --branch vX.Y.Z
+gh run watch RUN_ID -R andyyahu/nyancat-rust --exit-status
+```
+
+Name the repository in every `gh` command: this is a fork, and `gh` may pick the upstream one. Never create the release by hand, with `gh release create` or on the website. That publishes it without its files, and the workflow then refuses to add them.
+
 ## After The Release
 
-- On a machine that did not build it, install the release from its page as `README.md` describes, and run it.
+- Look at what was published. It is neither a draft nor a prerelease, its text is the `CHANGELOG` entry, and its only files are the Linux archive and `SHA256SUMS`:
+
+  ```bash
+  gh release view vX.Y.Z -R andyyahu/nyancat-rust
+  ```
+
+- On a machine that did not build it, download the release into an empty directory, install it from there as `README.md` describes, and run it:
+
+  ```bash
+  gh release download vX.Y.Z -R andyyahu/nyancat-rust
+  ```
