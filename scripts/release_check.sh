@@ -141,6 +141,7 @@ check_contains "$package_list" "tests/animation_baseline.txt" "package animation
 for golden in "$GOLDEN_DIR"/*.out; do
     check_contains "$package_list" "$golden" "package golden"
 done
+check_contains "$package_list" "licenses/musl.txt" "package license notices"
 check_contains "$package_list" "nyancat.1" "package manpage"
 check_contains "$package_list" "systemd/nyancat.socket" "package systemd socket"
 check_absent "$package_list" ".codex" "codex state file"
@@ -164,6 +165,9 @@ check_contains "$archive_list" "/systemd/nyancat@.service" "archive systemd serv
 check_contains "$archive_list" "/ARCHITECTURE.md" "archive architecture notes"
 check_contains "$archive_list" "/README.md" "archive README"
 check_contains "$archive_list" "/LICENSE" "archive license"
+for notice in licenses/*.txt licenses/rust-std.html licenses/rust-std-MIT.txt licenses/rust-std-Unicode-3.0.txt; do
+    check_contains "$archive_list" "/$notice" "archive notice $notice"
+done
 check_absent "$archive_list" ".staging" "archive staging directory"
 
 tar -xzf "$archive_path" -C "$work_dir"

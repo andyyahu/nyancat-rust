@@ -14,6 +14,7 @@ on:
       - "scripts/release_*.sh"
       - "CHANGELOG"
       - "Cargo.toml"
+      - "licenses/**"
   workflow_dispatch:
     inputs:
       tag:

@@ -197,6 +197,7 @@ scripts/release_archive.sh
 - `scripts/` - Release verification, PTY smokes, and benchmark helpers
 - `tests/` - Loopback telnet and process-level CLI integration tests, byte-exact golden outputs, and the animation baseline
 - `systemd/` - Systemd service files for telnet server integration
+- `licenses/` - Notices of what is linked into the release binary, as far as the Rust toolchain does not bring them
 
 ### Engineering docs
 
@@ -214,3 +215,5 @@ scripts/release_archive.sh
 ## 📜 License
 
 Licensed under the [NCSA License](LICENSE).
+
+The program in a release also contains [musl](https://musl.libc.org/) and Rust's standard library. Their notices are in `licenses/` in the archive.
