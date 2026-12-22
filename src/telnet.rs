@@ -89,7 +89,8 @@ impl TelnetOption {
 }
 
 trait ByteSource {
-    fn read_byte(&mut self, deadline: Instant) -> io::Result<Option<u8>>;
+    /// The next byte from the client, or `None` if none arrives in time.
+    fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>, EarlyEnd>;
 
     /// Removes and returns the bytes this source has already taken from the
     /// client but not yet handed out through `read_byte`. Never reads more.
@@ -113,7 +114,7 @@ impl TimeoutReader {
 }
 
 impl ByteSource for TimeoutReader {
-    fn read_byte(&mut self, deadline: Instant) -> io::Result<Option<u8>> {
+    fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>, EarlyEnd> {
         if self.head < self.tail {
             let byte = self.buffer[self.head];
             self.head += 1;
@@ -129,15 +130,17 @@ impl ByteSource for TimeoutReader {
             let timeout = sys::PollTimeout::from_duration(deadline.saturating_duration_since(now));
 
             match sys::stdin_readiness(timeout)? {
-                sys::PollReadiness::Ready => match sys::read_stdin(&mut self.buffer)? {
-                    sys::StdinRead::Bytes(bytes_read) => {
-                        self.head = 1;
-                        self.tail = bytes_read;
-                        return Ok(Some(self.buffer[0]));
+                sys::PollReadiness::Ready => {
+                    match sys::read_stdin(&mut self.buffer).map_err(EarlyEnd::from_client_error)? {
+                        sys::StdinRead::Bytes(bytes_read) => {
+                            self.head = 1;
+                            self.tail = bytes_read;
+                            return Ok(Some(self.buffer[0]));
+                        }
+                        sys::StdinRead::Eof => return Err(EarlyEnd::ViewerLeft),
+                        sys::StdinRead::Interrupted => {}
                     }
-                    sys::StdinRead::Eof => return Ok(None),
-                    sys::StdinRead::Interrupted => {}
-                },
+                }
                 sys::PollReadiness::Timeout => return Ok(None),
                 sys::PollReadiness::Interrupted => {}
             }
@@ -709,10 +712,7 @@ fn negotiate_telnet_with_source(
     let mut deadline = Instant::now() + Duration::from_secs(1);
 
     while !negotiation.is_complete() {
-        let Some(byte) = input
-            .read_byte(deadline)
-            .map_err(EarlyEnd::from_client_error)?
-        else {
+        let Some(byte) = input.read_byte(deadline)? else {
             break;
         };
 
@@ -809,7 +809,7 @@ mod tests {
     }
 
     impl ByteSource for ScriptedByteSource {
-        fn read_byte(&mut self, _deadline: Instant) -> io::Result<Option<u8>> {
+        fn read_byte(&mut self, _deadline: Instant) -> Result<Option<u8>, EarlyEnd> {
             let Some(byte) = self.bytes.get(self.position).copied() else {
                 return Ok(None);
             };

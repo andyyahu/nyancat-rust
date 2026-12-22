@@ -395,6 +395,32 @@ fn client_half_close_ends_unbounded_session_cleanly() -> io::Result<()> {
     Ok(())
 }
 
+/// Port scanners and health checks do this. Nobody is left to negotiate with or
+/// to show anything to.
+#[test]
+fn a_client_that_hangs_up_during_negotiation_is_shown_nothing() -> io::Result<()> {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let (mut child, mut client) = spawn_telnet()?;
+    client.shutdown(Shutdown::Write)?;
+
+    let mut output = Vec::new();
+    drain_before(&mut client, &mut output, deadline)?;
+
+    let (status, stderr) = child.wait_before(deadline)?;
+    assert!(
+        status.success(),
+        "telnet child exited with {status}: {}",
+        String::from_utf8_lossy(&stderr)
+    );
+    assert!(contains(&output, &[IAC]), "nothing was negotiated");
+    assert!(
+        !contains(&output, b"\x1b"),
+        "the session went on without its client"
+    );
+
+    Ok(())
+}
+
 #[test]
 fn sigterm_ends_session_whose_client_stopped_reading() -> io::Result<()> {
     let deadline = Instant::now() + TEST_TIMEOUT;
