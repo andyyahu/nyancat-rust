@@ -155,7 +155,7 @@ Current process policy:
 - **Smooth:** frames appear on time, and a frame reaches the terminal in one write.
 - **Small:** little memory, few wakeups, few bytes sent. This counts as much as speed, because the program spends its life running next to something else.
 
-A change is measured before it is called faster, and a change that was not meant to affect speed is measured as well, because that is where drift comes from. This section is the only place that says how and the only place that keeps the record.
+A change is measured before it is called faster, and a change that was not meant to affect speed is measured as well, because that is where drift comes from. This section is the only place that says how and the only place that keeps the record; `README.md` quotes from it.
 
 `scripts/benchmark_callgrind.sh 1000` counts instructions. Repeated runs agree to within a few hundred out of forty million, whatever else the machine is doing, so it is the first thing to compare. Run it before and after every change to the render or output path and before every release, quote both numbers in the commit message, and add a row below when they move.
 

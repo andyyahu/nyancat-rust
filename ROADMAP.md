@@ -10,7 +10,7 @@
 
 ## Documentation Map
 
-- `README.md`：使用者入口、基本建置、執行、telnet、benchmark 方法。
+- `README.md`：使用者入口、安裝、用法、效能摘要、telnet，最後才是開發。
 - `ARCHITECTURE.md`：這個程式是什麼、三條判準、設計目標、模組邊界、效能（作法和紀錄都只在這裡）、測試為什麼長這樣。
 - `scripts/release_check.sh`：硬性驗證。它檢查什麼，以腳本本身為準。
 - `RELEASE_CHECKLIST.md`：發行時只能由人做的事。

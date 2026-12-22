@@ -7,60 +7,13 @@
 
 ![Nyancat](https://nyancat.dakko.us/nyancat.png)
 
-## ✨ Features
+A cat with the body of a pop tart flies past the stars and trails a rainbow until you press Ctrl-C.
 
-- **Fast, steady, smooth and small** - Performance is a design goal of its own, tracked in [instructions per frame](ARCHITECTURE.md#performance)
-- **Terminal rendering** - Works in any ANSI-compatible terminal
-- **TrueColor support** - Optional 24-bit high-definition rendering mode
-- **Benchmark mode** - Zero-delay rendering for performance testing
-- **Telnet mode** - Share Nyancat over the network through socket activation or inetd; the animation reflows live when the client window resizes
-- **Linux first** - Linux is the supported platform, and releases come as a Linux binary. CI also builds and tests on macOS; the code has entries for the BSDs, but nobody has run it there. A platform it does not know refuses to compile instead of misbehaving
-- **Zero dependencies** - No external crates, and the Linux release is a static binary that needs nothing from your system
-
-## 🚀 Quick Start
-
-### Build and Run
-
-```bash
-# Build the release version
-cargo build --release
-
-# Run the animation
-./target/release/nyancat
-```
-
-Or run directly with Cargo:
-
-```bash
-cargo run --release
-```
-
-### Serve over telnet
-
-The included systemd socket listens on TCP port 23 on all interfaces by default, and telnet traffic is unencrypted. Before enabling it, bind `ListenStream` to a trusted interface (such as `127.0.0.1:23`) or restrict TCP/23 with your firewall.
-
-```bash
-# The -t flag speaks telnet over stdin/stdout; it does not open a listening port.
-# Use the included systemd socket files, xinetd, or openbsd-inetd for network access.
-sudo cp target/release/nyancat /usr/bin/nyancat
-sudo cp systemd/nyancat.socket systemd/nyancat@.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now nyancat.socket
-```
-
-In an unpacked release the program is `bin/nyancat` instead of `target/release/nyancat`; the rest is the same.
-
-Then connect with:
-
-```bash
-telnet localhost 23
-```
-
-Press `q` or Ctrl-C to leave; the server then clears the screen before it closes the connection. After closing the connection from the client side (`^]` then `quit`) the last picture stays on the screen until you clear it. Either way your terminal works as before: a telnet session changes neither the cursor nor the title, because it could not give them back to a client that hangs up.
-
-Example systemd service files are included in the `systemd/` directory.
-The supplied service expects the executable at `/usr/bin/nyancat`; adjust
-`ExecStart` if you install it elsewhere.
+- **Any ANSI terminal** - 256 colors, 16 colors or plain characters, whichever suits it, and 24-bit color if you ask for it. The picture follows the size of the window
+- **Gives your terminal back** - your screen and cursor are as they were when you leave, and so is the window title where the terminal can save it
+- **Fast, steady, smooth and small** - about [860 instructions and one write per frame](#-performance)
+- **Nothing to install with it** - no external crates, and the Linux release is a single static file
+- **Telnet** - [show the cat to others](#-serve-over-telnet), each at the size of their own window
 
 ## 📦 Installation
 
@@ -76,54 +29,25 @@ sudo install -D -m 755 bin/nyancat /usr/local/bin/nyancat
 sudo install -D -m 644 share/man/man1/nyancat.1 /usr/local/share/man/man1/nyancat.1
 ```
 
-Everything else, macOS included, builds from source.
-
 ### From source
+
+For everything else, with Rust 1.85 or newer:
 
 ```bash
 git clone https://github.com/andyyahu/nyancat-rust
 cd nyancat-rust
-# Install to $CARGO_HOME/bin (usually ~/.cargo/bin)
-cargo install --path . --locked
+cargo run --release               # try it
+cargo install --path . --locked   # install it to $CARGO_HOME/bin, usually ~/.cargo/bin
 ```
 
-For a local build without installing, run `cargo build --release --locked`; the binary is written to `target/release/nyancat`.
-
-## ⚡ Performance
-
-The Rust edition includes a repeatable benchmark mode for local measurements. Benchmark mode disables frame delay and prints a stable key-value report to stderr when a frame limit is reached.
-
-```bash
-cargo build --release
-env TERM=xterm-256color target/release/nyancat --benchmark --frames 100000 --no-title --no-clear --no-counter >/dev/null
-```
-
-To run the standard benchmark matrix:
-
-```bash
-scripts/benchmark_matrix.sh 100000 5
-```
-
-The matrix script rebuilds the default release binary before measuring; set `NYANCAT_BIN` only when comparing a specific existing executable.
-
-The report is one line that starts with `benchmark:` and gives `frames`, `elapsed_s`, `fps`, `bytes`, `avg_frame_bytes`, `max_frame_bytes` and `throughput_mib_s` as `key=value` pairs. The values depend on hardware, terminal mode, build profile, and output destination. Redirect stdout to `/dev/null` when measuring rendering throughput instead of terminal drawing speed.
-
-To compare two versions, count instructions instead: `scripts/benchmark_callgrind.sh 1000`. `scripts/measure_session.py` plays a real session and reports its pacing, writes, bytes and memory (Linux only). [`ARCHITECTURE.md`](ARCHITECTURE.md#performance) explains why and keeps the record.
+Linux is the supported platform. CI also builds and tests on macOS. The code has entries for the BSDs, but nobody has run it there, and on a platform it does not know it refuses to compile instead of misbehaving.
 
 ## 💻 Usage
 
 ```bash
-# Run the animation
-nyancat
-
-# Run with telnet negotiation on stdin/stdout
-nyancat -t
-
-# Run in benchmark mode (0ms delay)
-nyancat -b
-
-# Run in high-definition TrueColor mode
-nyancat -T
+nyancat               # until you press Ctrl-C
+nyancat --truecolor   # in 24-bit color
+nyancat --frames 100  # stop by itself
 ```
 
 ### Command Line Options
@@ -156,44 +80,84 @@ A crop never makes the picture larger than the terminal. Of a range that does no
 - `TERM` — selects the palette: 256 colors, 16 colors, or plain characters for terminals without color. A name nyancat does not know counts as a 256-color terminal if `COLORTERM` is `truecolor` or `24bit`. 24-bit color is only used with `--truecolor`.
 - `NO_COLOR` — when set to a non-empty value, nyancat renders in monochrome ASCII and omits styling from the introduction, help and diagnostics (honoring [no-color.org](https://no-color.org)). Render-mode selection does not apply to telnet sessions, where color is the connecting client's concern.
 
+## ⚡ Performance
+
+Performance is a design goal of its own here. The fixed point to measure it against is the last release of the original C version, 1.5.2, playing in the same 80x24 terminal at the same time:
+
+| | Original | This one |
+| :--- | ---: | ---: |
+| Instructions per frame | 603,782 | 861 |
+| CPU time per frame, kernel included | 223 µs | 71 µs |
+| Writes per frame | 23 | 1 |
+| Bytes per frame, average | 4,110 | 1,695 |
+| Behind schedule after 150 frames | 55.7 ms | 0.2 ms |
+
+The difference does not come from the language. It comes from four decisions:
+
+- **What is known in advance is worked out once.** There are only twelve pictures and they never change, so only what differs from one to the next is sent.
+- **A frame is bytes to copy, not text to format.** The original calls `printf` for every cell.
+- **A frame is one thing and leaves in one piece,** not row by row.
+- **The clock sets the pace, not the loop.** A late frame does not push back the ones after it.
+
+The original is still ahead in some things: its program file is much smaller, it needs less memory when built the same way, and it repairs a disturbed picture at once, where this one takes about a second.
+
+[`ARCHITECTURE.md`](ARCHITECTURE.md#against-the-original) has the whole comparison, what each decision is worth by itself, and how to measure it again.
+
+## 🌐 Serve over telnet
+
+nyancat speaks telnet over stdin and stdout and opens no port itself. The systemd units in `systemd/` do that; xinetd or openbsd-inetd work as well.
+
+**Before you enable the socket:** it listens on TCP port 23 on all interfaces, and telnet is not encrypted. Bind `ListenStream` to an interface you trust, such as `127.0.0.1:23`, or restrict TCP/23 with your firewall.
+
+In an unpacked release:
+
+```bash
+sudo cp bin/nyancat /usr/bin/nyancat
+sudo cp systemd/nyancat.socket systemd/nyancat@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now nyancat.socket
+```
+
+In a source checkout the program is `target/release/nyancat` after `cargo build --release`; the rest is the same. The service starts `/usr/bin/nyancat`, so adjust `ExecStart` if you put it elsewhere.
+
+Then connect with:
+
+```bash
+telnet localhost 23
+```
+
+Press `q` or Ctrl-C to leave; the server then clears the screen before it closes the connection. After closing the connection from the client side (`^]` then `quit`) the last picture stays on the screen until you clear it. Either way your terminal works as before: a telnet session changes neither the cursor nor the title, because it could not give them back to a client that hangs up.
+
 ## 🔧 Development
 
-### Prerequisites
-
-- Rust 1.85+ (2024 edition)
-- For the release gate: Python 3 (standard library only), `readelf`, and on Linux the musl target the release is built for:
+You need Rust 1.85+ (2024 edition). The release gate also needs Python 3 (standard library only), `readelf`, and on Linux the musl target the release is built for:
 
 ```bash
 rustup target add "$(scripts/release_target.sh)"
 ```
 
-### Build
-
 ```bash
-cargo build --release
+cargo build --release        # the program is target/release/nyancat
+scripts/release_check.sh     # the gate: everything that has to pass
+scripts/release_archive.sh   # the archive a release ships
 ```
 
-### Verification
+### Measuring
 
 ```bash
-scripts/release_check.sh
-scripts/benchmark_matrix.sh 100000 5
-scripts/release_archive.sh
+scripts/benchmark_callgrind.sh 1000     # instructions; the one to compare two versions with
+scripts/measure_session.py              # pacing, writes, bytes and memory of a real session
+scripts/compare_original.py             # the same beside the original C version
+scripts/benchmark_matrix.sh 100000 5    # elapsed time and frames per second
 ```
+
+Build first. The first and the third need valgrind, and the second and the third only run on Linux. To measure another executable, set `NYANCAT_BIN` for the shell scripts, or name it as an argument to the Python ones. [`ARCHITECTURE.md`](ARCHITECTURE.md#performance) says which script answers what, and keeps the record.
+
+The last one is built on `nyancat --benchmark --frames N`, which draws without a delay and then prints one line to stderr: `benchmark:` and `frames`, `elapsed_s`, `fps`, `bytes`, `avg_frame_bytes`, `max_frame_bytes` and `throughput_mib_s` as `key=value` pairs. Send its stdout to `/dev/null`, or you measure the terminal.
 
 ### Project structure
 
-- `src/main.rs` - Startup orchestration
-- `src/animation.rs` - Frame data
-- `src/cli.rs` - Command-line parsing and configuration
-- `src/crop.rs` - Which part of the animation is shown
-- `src/render.rs` - Render orchestration and frame composition
-- `src/render/` - The pictures, what the terminal still needs of them, palettes, the frame clock, and benchmark accounting
-- `src/telnet.rs` - Telnet negotiation
-- `src/terminal.rs` - Terminal size and type detection
-- `src/output.rs` - Everything written to stdout, and what a failed write means
-- `src/runtime.rs` - Exit and signal handling
-- `src/sys.rs` - Unix FFI bindings
+- `src/` - The program; [`ARCHITECTURE.md`](ARCHITECTURE.md#module-boundaries) says which module owns what
 - `scripts/` - Release verification, PTY smokes, and benchmark helpers
 - `tests/` - Loopback telnet and process-level CLI integration tests, byte-exact golden outputs, and the animation baseline
 - `systemd/` - Systemd service files for telnet server integration
