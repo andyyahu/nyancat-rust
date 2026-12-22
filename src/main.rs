@@ -21,7 +21,7 @@ use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 use telnet::negotiate_telnet;
-use terminal::{TerminalType, detect_terminal_type, terminal_size};
+use terminal::{Canvas, TerminalType, detect_terminal_type};
 
 fn main() -> ExitCode {
     // env::args() panics on arguments that are not valid UTF-8. No option or
@@ -86,25 +86,25 @@ fn play(mut config: Config) -> Result<Option<BenchmarkReport>, EarlyEnd> {
         config.show_intro = true;
     }
 
-    let (output, term, terminal_size, viewer) = if config.telnet {
+    let (output, term, canvas, viewer) = if config.telnet {
         let mut output = Output::to_telnet_client()?;
         let client = negotiate_telnet(&mut output)?;
         (
             output,
             client.info.term,
-            client.info.size.unwrap_or_default(),
+            Canvas::Terminal(client.info.size.unwrap_or_default()),
             Viewer::Telnet(client.input),
         )
     } else {
         (
             Output::to_terminal()?,
             env::var("TERM").ok(),
-            terminal_size(),
+            Canvas::local(),
             Viewer::Local,
         )
     };
 
-    let mut terminal_type = detect_terminal_type(term.as_deref(), terminal_size);
+    let mut terminal_type = detect_terminal_type(term.as_deref(), canvas.size());
     if config.truecolor {
         terminal_type = TerminalType::TrueColor;
     }
@@ -115,7 +115,7 @@ fn play(mut config: Config) -> Result<Option<BenchmarkReport>, EarlyEnd> {
     }
 
     let palette = Palette::new(terminal_type);
-    let state = RenderState::new(&config, &palette, terminal_size);
+    let state = RenderState::new(&config, &palette, canvas);
     let mut session = TerminalSession::enter(output, Loan::new(&config))?;
     run(&config, state, &palette, viewer, &mut session)
 }

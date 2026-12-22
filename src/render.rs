@@ -9,10 +9,10 @@ mod screen;
 
 use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH, FrameSymbol, frame_count};
 use crate::cli::Config;
-use crate::crop::Crop;
+use crate::crop::{AxisCrop, Crop};
 use crate::output::EarlyEnd;
 use crate::runtime::{TerminalSession, Viewer};
-use crate::terminal::TerminalSize;
+use crate::terminal::{Canvas, TerminalSize};
 pub(crate) use benchmark::BenchmarkReport;
 use benchmark::BenchmarkTracker;
 use frame_buffer::FrameBuffer;
@@ -25,7 +25,9 @@ use std::ops::Range;
 use std::thread;
 use std::time::Duration;
 
-/// The part of the animation that is on the screen, and the screen it is on.
+/// The part of the animation that is shown, and the size of the terminal it is
+/// laid out for. On a terminal it always fits, so no picture wraps or scrolls,
+/// and none takes more work than the terminal is large.
 pub(crate) struct RenderState {
     terminal_size: TerminalSize,
     rows: Range<i32>,
@@ -33,14 +35,21 @@ pub(crate) struct RenderState {
 }
 
 impl RenderState {
-    pub(crate) fn new(config: &Config, palette: &Palette, terminal_size: TerminalSize) -> Self {
+    pub(crate) fn new(config: &Config, palette: &Palette, canvas: Canvas) -> Self {
         let Crop { rows, cols } = config.crop;
-        let cell_width = palette.cell_width as i32;
+        let resolve = match canvas {
+            Canvas::Terminal(_) => AxisCrop::fit,
+            Canvas::Endless => AxisCrop::resolve,
+        };
+        let terminal_size = canvas.size();
+        // Every row ends in a newline, so the picture needs the line below it
+        // even without the counter.
+        let row_room = terminal_size.height() - 1;
+        let col_room = terminal_size.width() / palette.cell_width as i32;
         Self {
             terminal_size,
-            // The line below the picture belongs to the counter.
-            rows: rows.resolve(FRAME_HEIGHT, terminal_size.height() - 1),
-            cols: cols.resolve(FRAME_WIDTH, terminal_size.width() / cell_width),
+            rows: resolve(rows, FRAME_HEIGHT, row_room),
+            cols: resolve(cols, FRAME_WIDTH, col_room),
         }
     }
 }
@@ -131,12 +140,11 @@ impl<'a> Renderer<'a> {
     fn can_update(&self, state: &RenderState) -> bool {
         let rows = state.rows.len() as i32;
         let columns = state.cols.len() as i32 * self.palette.cell_width as i32;
-        let counter_rows = i32::from(self.config.show_counter);
 
         self.config.clear_screen
             && rows > 0
             && columns > 0
-            && rows + counter_rows <= state.terminal_size.height()
+            && rows < state.terminal_size.height()
             && columns <= state.terminal_size.width()
     }
 
@@ -268,12 +276,12 @@ pub(crate) fn run(
     let mut buffer = FrameBuffer::with_capacity(32 * 1024);
     let mut render_loop = RenderLoop::new(config.delay);
     let mut benchmark = config.benchmark.then(BenchmarkTracker::new);
-    let mut new_size = None;
+    let mut resized = None;
 
     loop {
         buffer.clear();
-        if let Some(size) = new_size {
-            reel.resize(size);
+        if let Some(canvas) = resized {
+            reel.resize(canvas);
             if config.clear_screen {
                 // The previous frame was drawn for the old terminal size. Clear
                 // the screen so a now-narrower (or shorter) frame cannot leave
@@ -299,7 +307,7 @@ pub(crate) fn run(
 
         // Placed after the frame limit check so finite runs (smoke tests,
         // goldens) never depend on what a telnet client sends.
-        new_size = viewer.poll_resize()?;
+        resized = viewer.poll_resize()?;
     }
 }
 
@@ -378,7 +386,7 @@ mod tests {
         elapsed_seconds: u64,
     ) -> Vec<u8> {
         let palette = Palette::new(terminal_type);
-        let state = RenderState::new(config, &palette, terminal_size);
+        let state = RenderState::new(config, &palette, Canvas::Terminal(terminal_size));
         let renderer = Renderer::new(config, &palette);
         let mut out = FrameBuffer::with_capacity(32 * 1024);
 
@@ -401,7 +409,7 @@ mod tests {
     /// 64-cell frame on all four sides, so the rainbow tail that continues
     /// past its left edge is part of the picture.
     fn describe_animation() -> String {
-        const SIZE: (u16, u16) = (200, 70);
+        const SIZE: TerminalSize = TerminalSize::new(200, 70);
         const PALETTES: &[TerminalType] = &[
             TerminalType::Xterm256,
             TerminalType::Ansi16,
@@ -420,13 +428,13 @@ mod tests {
         let mut description = format!(
             "default delay {} ms\nscreen {}x{}\n",
             config.delay.as_millis(),
-            SIZE.0,
-            SIZE.1
+            SIZE.width(),
+            SIZE.height()
         );
 
         for &terminal_type in PALETTES {
             let palette = Palette::new(terminal_type);
-            let state = RenderState::new(&config, &palette, TerminalSize::new(SIZE.0, SIZE.1));
+            let state = RenderState::new(&config, &palette, Canvas::Terminal(SIZE));
             let renderer = Renderer::new(&config, &palette);
             let frames: Vec<Vec<u8>> = (0..frame_count())
                 .map(|frame_index| {
@@ -438,7 +446,7 @@ mod tests {
                 .collect();
 
             // The frames share one screen, as they do in a terminal.
-            let mut screen = Screen::new(SIZE.0.into(), SIZE.1.into());
+            let mut screen = Screen::new(SIZE.width() as usize, SIZE.height() as usize);
             for (frame_index, frame) in frames.iter().enumerate() {
                 screen.draw(frame);
                 writeln!(

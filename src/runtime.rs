@@ -5,7 +5,7 @@ use crate::cli::Config;
 use crate::output::{EarlyEnd, Output};
 use crate::sys;
 use crate::telnet::SessionInput;
-use crate::terminal::{TerminalSize, terminal_size};
+use crate::terminal::Canvas;
 use std::io;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,14 +132,13 @@ pub(crate) enum Viewer {
 }
 
 impl Viewer {
-    /// The new size of the viewer's window, if it changed since the last call.
-    /// Never waits.
-    pub(crate) fn poll_resize(&mut self) -> Result<Option<TerminalSize>, EarlyEnd> {
+    /// The viewer's window, if its size changed since the last call. Never waits.
+    pub(crate) fn poll_resize(&mut self) -> Result<Option<Canvas>, EarlyEnd> {
         match self {
             Self::Local => Ok(RESIZE_PENDING
                 .swap(false, Ordering::Relaxed)
-                .then(terminal_size)),
-            Self::Telnet(input) => input.poll(),
+                .then(Canvas::local)),
+            Self::Telnet(input) => Ok(input.poll()?.map(Canvas::Terminal)),
         }
     }
 }

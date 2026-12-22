@@ -135,6 +135,8 @@ nyancat -T
 | `-h` | `--help` | Show help message |
 | `-V` | `--version` | Show version information |
 
+A crop never makes the picture larger than the terminal. Of a range that does not fit, the middle is shown, and a single edge only takes away from the picture you would see without it. A pipe or a file gets the size you ask for.
+
 ### Environment
 
 - `NO_COLOR` — when set to a non-empty value, nyancat renders in monochrome ASCII and omits styling from help and diagnostics (honoring [no-color.org](https://no-color.org)). Render-mode selection does not apply to telnet sessions, where color is the connecting client's concern.

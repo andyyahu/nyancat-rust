@@ -69,12 +69,30 @@ impl Default for TerminalSize {
     }
 }
 
-pub(crate) fn terminal_size() -> TerminalSize {
-    // Rendering goes to stdout, so query that terminal even when stdin is
-    // redirected from a file or pipe.
-    sys::stdout_terminal_size()
-        .and_then(|(width, height)| TerminalSize::try_new(width, height))
-        .unwrap_or_default()
+/// What the picture is drawn on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Canvas {
+    Terminal(TerminalSize),
+    /// A pipe or a file. It has no edges to keep inside of, so a picture can be
+    /// as large as the user asks for.
+    Endless,
+}
+
+impl Canvas {
+    /// The canvas behind stdout.
+    pub(crate) fn local() -> Self {
+        sys::stdout_terminal_size()
+            .and_then(|(width, height)| TerminalSize::try_new(width, height))
+            .map_or(Self::Endless, Self::Terminal)
+    }
+
+    /// The size to lay the picture out for.
+    pub(crate) fn size(self) -> TerminalSize {
+        match self {
+            Self::Terminal(size) => size,
+            Self::Endless => TerminalSize::default(),
+        }
+    }
 }
 
 pub(crate) fn detect_terminal_type(term: Option<&str>, size: TerminalSize) -> TerminalType {

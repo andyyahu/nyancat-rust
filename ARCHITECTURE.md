@@ -79,7 +79,7 @@ CLI arguments become `cli::Config`. `main.rs` combines `Config`, terminal metada
 `Reel` draws in one of two ways:
 
 - **An update** is the normal case. The twelve steps from each picture to the next are worked out once for a size and palette, on the first tick after a complete picture, and replayed from then on. If ticks were skipped, the changes across them are worked out on the spot, so a slow client is sent less, not more. Every update also redraws one row in twelve in full, changed or not: other programs can write to the terminal and it does not tell us, so the only repair is to send everything again within a loop. Spreading that over the loop keeps the frames alike in size; one complete picture per loop would cost the same on average and arrive in one burst. The cursor is left in the top left corner, where typed characters the terminal echoes do little harm and Enter cannot scroll the picture.
-- **A complete picture** is drawn first, after a resize, and after a stall of a whole loop. It is also the only way when cells cannot be addressed one by one: with `--no-clear`, where the picture starts wherever the cursor was, and when a crop does not fit the terminal.
+- **A complete picture** is drawn first, after a resize, and after a stall of a whole loop. It is also the only way when cells cannot be addressed one by one: with `--no-clear`, where the picture starts wherever the cursor was, and when a crop that goes into a pipe is larger than the 80x24 assumed behind it.
 
 Whatever was sent, the screen has to end up as a complete picture would have left it. The tests in `render/reel.rs` compare the two after every update.
 
@@ -93,7 +93,9 @@ Terminal dimensions enter the core as `terminal::TerminalSize`, which stores non
 
 CLI option metadata lives in `cli::OPTION_SPECS`. Parsing, value arity, and generated `--help` output all use that table so public option drift is caught in one module.
 
-The geometric crop options (`--min-rows`, `--max-rows`, `--min-cols`, `--max-cols`, `--width`, `--height`) are range-checked at the CLI boundary: sizes to `1..=10000` and offsets to `-10000..=10000`. The limits sit far beyond any real terminal, so they do not affect normal use, but they stop extreme values from overflowing crop arithmetic — both the centered-range computation in `crop.rs` and the rainbow-tail negation in the render path — and from forcing multi-billion-iteration render loops. As a result the render core only ever receives crop values that are already known to be sane, consistent with the goal of validating untrusted input at the boundary rather than in the hot path.
+The geometric crop options (`--min-rows`, `--max-rows`, `--min-cols`, `--max-cols`, `--width`, `--height`) are range-checked at the CLI boundary: sizes to `1..=10000` and offsets to `-10000..=10000`. The limits sit far beyond any real terminal and keep extreme values from overflowing the arithmetic in `crop.rs` and `render/picture.rs`.
+
+What a crop comes to depends on the terminal, so it is settled where the size is known: `RenderState::new`, at the start and after every resize. The range it holds always fits the terminal. A picture that does not would wrap or scroll on every frame, and it is the terminal that bounds the work and the memory of a frame, not a limit of ours. A `Canvas::Endless`, a pipe or a file, has no edges. It gets what was asked for, and a crop of 10,000 by 10,000 cells takes the 200 MB it is large.
 
 ## Runtime And Signals
 
