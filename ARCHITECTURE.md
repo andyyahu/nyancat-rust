@@ -105,8 +105,10 @@ The signal-path restore write is bounded. The handler waits at most one second f
 Which screen a session borrows depends on whether it can be returned:
 
 - **Local:** the alternate screen, with the cursor hidden. The user's own screen comes back with everything on it.
-- **Telnet:** the screen in use, wiped, with the cursor hidden. Leaving wipes it again. A client that hangs up instead keeps the last picture and a hidden cursor, on a screen where their shell goes on. The alternate screen would keep them until a `reset`. Every telnet frame also ends with the colors reset, because it may be the last one to arrive.
+- **Telnet:** the screen in use, wiped, with the cursor hidden. Leaving wipes it again. A client that hangs up instead keeps the last picture, a hidden cursor and the title, on a screen where their shell goes on. The alternate screen would keep them until a `reset`. Every telnet frame also ends with the colors reset, because it may be the last one to arrive.
 - **`--no-clear`:** none. The picture is drawn at the cursor, which stays visible.
+
+The window title is saved on the terminal's own stack before it is set (`\x1b[22;0t`, `\x1b[23;0t` on return). Terminals without that stack keep the new title until something sets another, which most shell prompts do. The window name in `screen` and `tmux` (`\x1bk`) is not touched: nothing can save it, and a terminal that does not know the sequence prints the text onto the user's screen.
 
 The resize signal path only sets an atomic flag. The render loop consumes that flag, recalculates crop bounds in normal code, and (in clear-screen mode) clears the screen for that one frame so a now-narrower or shorter animation cannot leave stale cells from the previous terminal size along the right edge or below the cat.
 

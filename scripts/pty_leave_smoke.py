@@ -29,7 +29,8 @@ QUIET_SECONDS = 0.3
 
 CTRL_C = b"\x03"
 
-SEQUENCE = re.compile(rb"\x1b\[([0-9;?]*)([@-~])")
+CONTROL_SEQUENCE = re.compile(rb"\x1b\[([0-9;?]*)([@-~])")
+SET_TITLE = re.compile(rb"\x1b\]0;([^\x07]*)\x07")
 
 
 class SmokeFailure(RuntimeError):
@@ -43,20 +44,31 @@ class Modes:
         self.alternate_screen = False
         self.cursor_visible = True
         self.colored = False
+        self.title = b"shell"
+        self.saved_titles = []
 
         position = 0
         while (position := output.find(b"\x1b", position)) >= 0:
-            sequence = SEQUENCE.match(output, position)
-            if sequence is None:
-                if len(output) - position < 32:
-                    break  # Still arriving.
-                raise SmokeFailure(f"unexpected sequence {output[position:position + 32]!r}")
-            self.apply(*sequence.groups())
+            if sequence := CONTROL_SEQUENCE.match(output, position):
+                self.apply(*sequence.groups())
+            elif sequence := SET_TITLE.match(output, position):
+                self.title = sequence[1]
+            elif len(output) - position < 64:
+                break  # Still arriving.
+            else:
+                raise SmokeFailure(f"unexpected sequence {output[position:position + 64]!r}")
             position = sequence.end()
 
     def apply(self, parameters, final):
         if final == b"m":
             self.colored = parameters not in (b"", b"0")
+        elif final == b"t":
+            if parameters == b"22;0":
+                self.saved_titles.append(self.title)
+            elif parameters == b"23;0" and self.saved_titles:
+                self.title = self.saved_titles.pop()
+            else:
+                raise SmokeFailure(f"unexpected window operation {parameters!r}")
         elif final in b"hl":
             enabled = final == b"h"
             if parameters == b"?1049":
@@ -185,11 +197,17 @@ def expect_status(shell, expected):
 
 
 def expect_running(shell):
-    """Waits until the animation has the terminal to itself."""
-    shell.wait_until(
-        lambda: shell.modes().alternate_screen and not shell.modes().cursor_visible,
-        "nyancat to take the terminal",
-    )
+    """Waits until the animation has taken everything it borrows."""
+
+    def taken():
+        modes = shell.modes()
+        return (
+            modes.alternate_screen
+            and not modes.cursor_visible
+            and modes.title != UNTOUCHED.title
+        )
+
+    shell.wait_until(taken, "nyancat to take the terminal")
 
 
 def expect_untouched(shell):
@@ -201,13 +219,13 @@ def expect_untouched(shell):
 
 
 def frame_limit(binary):
-    with Shell(binary, "--no-title", "--frames", "2") as shell:
+    with Shell(binary, "--frames", "2") as shell:
         expect_status(shell, "exited with 0")
         expect_untouched(shell)
 
 
 def ctrl_c(binary):
-    with Shell(binary, "--no-title") as shell:
+    with Shell(binary) as shell:
         expect_running(shell)
         shell.type(CTRL_C)
         expect_status(shell, "ended by SIGINT")

@@ -40,6 +40,7 @@ Unreleased (Rust Edition)
         * A stdout that is open but not writable is reported as an error instead of being ignored.
         * Telnet sessions on a socket that was handed over in non-blocking mode no longer end when its buffer first fills up.
         * Telnet sessions no longer use the alternate screen, so a client that hangs up with ^]quit is no longer stuck on it. Its cursor still stays hidden until a reset.
+        * The window title is restored on exit where the terminal can save it. nyancat no longer renames screen or tmux windows; terminals that do not know that sequence, xterm among them, printed its text into the shell.
         * Linux release archives contain a static binary that needs no particular libc version.
         * Building for a platform whose signal and ioctl numbers are unknown now fails instead of producing a binary that cannot see the terminal size (Linux on PowerPC, SPARC and MIPS).
     * DOCUMENTATION:

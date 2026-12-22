@@ -138,7 +138,7 @@ fn every_frame_reaches_the_terminal_in_one_write() -> io::Result<()> {
     // The restore sequence is the last thing a session sends.
     while !writes
         .last()
-        .is_some_and(|last: &Vec<u8>| last.ends_with(b"\x1b[?1049l"))
+        .is_some_and(|last: &Vec<u8>| last.ends_with(b"\x1b[?1049l\x1b[23;0t"))
     {
         let length = reader.recv(&mut buffer)?;
         writes.push(buffer[..length].to_vec());

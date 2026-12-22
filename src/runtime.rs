@@ -57,10 +57,11 @@ impl Loan {
 
     /// The sequences that take the terminal over.
     const fn taking(self) -> [&'static [u8]; 2] {
+        // Saves the title on the terminal's own stack (XTWINOPS) before setting
+        // it. The name of a screen or tmux window (ESC k) is left alone: nothing
+        // saves that one, and terminals that do not know the sequence print it.
         let title: &[u8] = if self.title {
-            b"\x1bkNyanyanyanyanyanyanya...\x1b\\\
-              \x1b]1;Nyanyanyanyanyanyanya...\x07\
-              \x1b]2;Nyanyanyanyanyanyanya...\x07"
+            b"\x1b[22;0t\x1b]0;Nyanyanyanyanyanyanya...\x07"
         } else {
             b""
         };
@@ -72,13 +73,17 @@ impl Loan {
         [title, screen]
     }
 
-    /// The sequence that hands it back.
-    const fn returning(self) -> &'static [u8] {
-        match self.screen {
+    /// The sequences that hand it back, last taken first.
+    const fn returning(self) -> [&'static [u8]; 2] {
+        let screen: &[u8] = match self.screen {
             Screen::Alternate => b"\x1b[?25h\x1b[0m\x1b[?1049l",
             Screen::Wiped => b"\x1b[?25h\x1b[0m\x1b[H\x1b[2J",
             Screen::Inline => b"\x1b[0m\n",
-        }
+        };
+        // Only a title that was saved may be taken off the stack again. The
+        // next one there belongs to somebody else.
+        let title: &[u8] = if self.title { b"\x1b[23;0t" } else { b"" };
+        [screen, title]
     }
 }
 
@@ -111,7 +116,7 @@ impl Drop for TerminalSession {
     fn drop(&mut self) {
         // How the session ended is already decided, and when it ended because
         // nobody reads any more this goes nowhere either.
-        let _ = self.output.send(self.loan.returning());
+        let _ = self.output.send(&self.loan.returning().concat());
         BORROWED.store(false, Ordering::Relaxed);
     }
 }
@@ -165,10 +170,12 @@ extern "C" fn handle_resize_signal(_: i32) {
 /// calls.
 fn hand_back_from_signal() {
     if let Some(loan) = LOAN.get().filter(|_| BORROWED.load(Ordering::Relaxed)) {
-        sys::write_stdout_raw(
-            loan.returning(),
-            sys::PollTimeout::from_duration(SIGNAL_RESTORE_GRACE),
-        );
+        for sequence in loan.returning() {
+            sys::write_stdout_raw(
+                sequence,
+                sys::PollTimeout::from_duration(SIGNAL_RESTORE_GRACE),
+            );
+        }
         BORROWED.store(false, Ordering::Relaxed);
     }
 }
@@ -183,12 +190,13 @@ mod tests {
 
         assert_eq!(
             loan.taking().concat(),
-            b"\x1bkNyanyanyanyanyanyanya...\x1b\\\
-              \x1b]1;Nyanyanyanyanyanyanya...\x07\
-              \x1b]2;Nyanyanyanyanyanyanya...\x07\
+            b"\x1b[22;0t\x1b]0;Nyanyanyanyanyanyanya...\x07\
               \x1b[?1049h\x1b[H\x1b[2J\x1b[?25l"
         );
-        assert_eq!(loan.returning(), b"\x1b[?25h\x1b[0m\x1b[?1049l");
+        assert_eq!(
+            loan.returning().concat(),
+            b"\x1b[?25h\x1b[0m\x1b[?1049l\x1b[23;0t"
+        );
     }
 
     #[test]
@@ -200,7 +208,7 @@ mod tests {
         });
 
         assert_eq!(loan.taking().concat(), b"\x1b[H\x1b[2J\x1b[?25l");
-        assert_eq!(loan.returning(), b"\x1b[?25h\x1b[0m\x1b[H\x1b[2J");
+        assert_eq!(loan.returning().concat(), b"\x1b[?25h\x1b[0m\x1b[H\x1b[2J");
     }
 
     #[test]
@@ -212,6 +220,6 @@ mod tests {
         });
 
         assert_eq!(loan.taking().concat(), b"\x1b[s");
-        assert_eq!(loan.returning(), b"\x1b[0m\n");
+        assert_eq!(loan.returning().concat(), b"\x1b[0m\n");
     }
 }
