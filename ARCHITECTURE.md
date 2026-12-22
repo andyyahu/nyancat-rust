@@ -4,7 +4,7 @@ This document records what this program is meant to be, which module owns what, 
 
 ## What Nyancat Is
 
-Twelve pictures in a loop, shown on time, on a terminal that is borrowed and handed back as it was. The points marked *(target)* describe where the program is going, not what it does today; `ROADMAP.md` lists them.
+Twelve pictures in a loop, shown on time, on a terminal that is borrowed and handed back as it was. A point marked *(target)* describes where the program is going, not what it does today; `ROADMAP.md` lists those.
 
 - **The cat** is always the same twelve pictures. They do not change while it runs, so working out once what differs from each to the next is enough, and only that needs to travel.
 - **The clock** decides which picture shows. A program that has fallen behind jumps to the right picture instead of playing the ones it missed, so delays never add up.
@@ -100,7 +100,9 @@ The geometric crop options (`--min-rows`, `--max-rows`, `--min-cols`, `--max-col
 
 `SIGPIPE` has no handler. Rust's runtime ignores it, so a closed pipe is a write error like any other and takes the same way out: the run ends, `TerminalSession` restores, and `main.rs` picks the exit status. A handler would end the process from inside a write and compete with that decision.
 
-The signal-path restore write is bounded. The handler waits at most one second for stdout to become writable before each write, so a reader that has stopped draining (a stalled telnet peer, a frozen terminal) cannot hold the process inside its own exit handler. When stdout stays blocked the restore sequence is skipped and the signal still ends the process with its conventional status.
+Ctrl-Z hands the terminal back as well, before the process stops with the default action, and borrows it anew when the process is continued. All of it happens inside the `SIGTSTP` handler, which unblocks its own signal and so stops in the middle of itself. That puts the new entry sequence ahead of the rest of a frame that was cut short, and it needs no `SIGCONT` handler, which would never run where nobody can continue the process: the kernel does not stop it then, and the handler just runs through. `BORROWED` records whether the terminal is on loan, so that a stopped process that is killed does not write to a terminal the shell has been using since. A resume counts as a resize, because a stopped process is not told about a new window size and the screen is empty anyway.
+
+The signal-path restore write is bounded. The handler waits at most one second for stdout to become writable before each write and gives up after the first that does not, so a reader that has stopped draining (a stalled telnet peer, a frozen terminal) cannot hold the process inside its own handler. When stdout stays blocked the restore sequence is skipped and the signal still ends or stops the process with its conventional status.
 
 Which screen a session borrows depends on whether it can be returned:
 

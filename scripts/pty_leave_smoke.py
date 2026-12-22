@@ -29,9 +29,10 @@ QUIET_SECONDS = 0.3
 
 CTRL_C = b"\x03"
 CTRL_BACKSLASH = b"\x1c"
+CTRL_Z = b"\x1a"
 
 CONTROL_SEQUENCE = re.compile(rb"\x1b\[([0-9;?]*)([@-~])")
-SET_TITLE = re.compile(rb"\x1b\]0;([^\x07]*)\x07")
+SET_TITLE = re.compile(rb"\x1b\]0;([^\x07\x1b]*)\x07")
 
 
 class SmokeFailure(RuntimeError):
@@ -54,11 +55,9 @@ class Modes:
                 self.apply(*sequence.groups())
             elif sequence := SET_TITLE.match(output, position):
                 self.title = sequence[1]
-            elif len(output) - position < 64:
-                break  # Still arriving.
-            else:
-                raise SmokeFailure(f"unexpected sequence {output[position:position + 64]!r}")
-            position = sequence.end()
+            # Otherwise it is still arriving or was cut short: a key that raises
+            # a signal discards what the terminal has not read yet.
+            position = sequence.end() if sequence else position + 1
 
     def apply(self, parameters, final):
         if final == b"m":
@@ -87,21 +86,29 @@ class Modes:
 
 
 UNTOUCHED = Modes()
+ENTER_ALTERNATE_SCREEN = b"\x1b[?1049h"
 
 
 class Shell:
     """The outside of the PTY, with a shell and its one job on the inside."""
 
-    def __init__(self, binary, *arguments):
+    def __init__(self, binary, *arguments, job_control=True):
+        command = [str(binary), *arguments]
         self.output = bytearray()
         self.statuses = bytearray()
         self.statuses_read, statuses_write = os.pipe()
+        commands_read, self.commands_write = os.pipe()
         self.pid, self.master = pty.fork()
         if self.pid == 0:
             try:
-                run_job(statuses_write, [str(binary), *arguments])
+                resize(0, ROWS, COLUMNS)
+                if job_control:
+                    run_job(command, commands_read, statuses_write)
+                else:
+                    execute(command)
             finally:
                 os._exit(126)
+        os.close(commands_read)
         os.close(statuses_write)
         self.open = [self.master, self.statuses_read]
 
@@ -112,6 +119,7 @@ class Shell:
         # Hangs up on whatever is left.
         os.close(self.master)
         os.close(self.statuses_read)
+        os.close(self.commands_write)
         os.waitpid(self.pid, 0)
 
     def read(self, timeout):
@@ -159,28 +167,53 @@ class Shell:
     def type(self, keys):
         os.write(self.master, keys)
 
+    def order(self, command):
+        """Has the shell do something about its stopped job."""
+        os.write(self.commands_write, command)
 
-def run_job(statuses, command):
-    """The shell: starts its job in the foreground and reports what became of it."""
-    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLUMNS, 0, 0))
+
+FOREGROUND = b"f"
+KILL = b"k"
+
+
+def resize(fd, rows, columns):
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+
+
+def execute(command):
+    # Python ignores this one, and an ignored signal would stay so in nyancat.
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    environment = {**os.environ, "TERM": "xterm-256color", "NO_COLOR": ""}
+    os.execve(command[0], command, environment)
+
+
+def run_job(command, orders, statuses):
+    """The shell: runs its job in the foreground and reports what becomes of it."""
     # Lets a background process hand the terminal around.
     signal.signal(signal.SIGTTOU, signal.SIG_IGN)
-    # Python ignores this one, and an ignored signal would stay so in the job.
-    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-
     job = os.fork()
     if job == 0:
         os.setpgid(0, 0)
         os.tcsetpgrp(0, os.getpid())
         signal.signal(signal.SIGTTOU, signal.SIG_DFL)
-        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        environment = {**os.environ, "TERM": "xterm-256color", "NO_COLOR": ""}
-        os.execve(command[0], command, environment)
+        execute(command)
 
-    _, status = os.waitpid(job, os.WUNTRACED)
-    os.tcsetpgrp(0, os.getpid())
-    os.write(statuses, struct.pack("i", status))
-    os._exit(0)
+    while True:
+        _, status = os.waitpid(job, os.WUNTRACED)
+        os.tcsetpgrp(0, os.getpid())
+        os.write(statuses, struct.pack("i", status))
+        if not os.WIFSTOPPED(status):
+            os._exit(0)
+
+        order = os.read(orders, 1)
+        if order == FOREGROUND:
+            os.tcsetpgrp(0, job)
+        elif order == KILL:
+            os.killpg(job, signal.SIGTERM)
+        else:
+            os.killpg(job, signal.SIGKILL)
+        os.killpg(job, signal.SIGCONT)
 
 
 def describe(status):
@@ -241,7 +274,75 @@ def ctrl_backslash(binary):
         expect_untouched(shell)
 
 
-WAYS_TO_LEAVE = [frame_limit, ctrl_c, ctrl_backslash]
+def ctrl_z_and_fg(binary):
+    with Shell(binary) as shell:
+        expect_running(shell)
+        shell.type(CTRL_Z)
+        expect_status(shell, "stopped by SIGTSTP")
+        expect_untouched(shell)
+
+        # Nobody tells a stopped job about a new window size.
+        resize(shell.master, 10, 40)
+        shell.order(FOREGROUND)
+        expect_running(shell)
+        entered = shell.output.rfind(ENTER_ALTERNATE_SCREEN)
+
+        def redrawn():
+            picture, counter, _ = shell.output[entered:].partition(b"You have nyaned")
+            return counter and picture.count(b"\n") == 9
+
+        shell.wait_until(redrawn, "a complete picture in the new size")
+
+        shell.type(CTRL_Z)
+        expect_status(shell, "stopped by SIGTSTP")
+        expect_untouched(shell)
+        shell.order(FOREGROUND)
+        expect_running(shell)
+        shell.type(CTRL_C)
+        expect_status(shell, "ended by SIGINT")
+        expect_untouched(shell)
+
+
+def ctrl_z_and_kill(binary):
+    with Shell(binary) as shell:
+        expect_running(shell)
+        shell.type(CTRL_Z)
+        expect_status(shell, "stopped by SIGTSTP")
+        expect_untouched(shell)
+
+        # The terminal is the shell's again, so its former job must not write
+        # to it any more, not even to restore it.
+        written = len(shell.output)
+        shell.order(KILL)
+        expect_status(shell, "ended by SIGTERM")
+        if len(shell.output) != written:
+            raise SmokeFailure(f"wrote {bytes(shell.output[written:])!r} after it was stopped")
+
+
+def ctrl_z_without_a_shell(binary):
+    """Nobody could continue nyancat here, so the kernel does not stop it."""
+    with Shell(binary, job_control=False) as terminal:
+        expect_running(terminal)
+        terminal.type(CTRL_Z)
+        terminal.wait_until(
+            lambda: terminal.output.count(ENTER_ALTERNATE_SCREEN) == 2,
+            "nyancat to go on",
+        )
+        expect_running(terminal)
+        terminal.type(CTRL_C)
+        while terminal.open and terminal.read(TIMEOUT_SECONDS):
+            pass
+        expect_untouched(terminal)
+
+
+WAYS_TO_LEAVE = [
+    frame_limit,
+    ctrl_c,
+    ctrl_backslash,
+    ctrl_z_and_fg,
+    ctrl_z_and_kill,
+    ctrl_z_without_a_shell,
+]
 
 
 def main():

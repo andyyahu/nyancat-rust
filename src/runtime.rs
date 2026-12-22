@@ -11,11 +11,11 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// How long an exit signal waits for stdout to take the restore sequence. Long
-/// enough for a busy terminal to drain its backlog (the restore still lands in
+/// How long a signal handler waits for stdout to take a sequence. Long enough
+/// for a busy terminal to drain its backlog (the restore still lands in
 /// `--benchmark` mode), short enough that a reader which has stopped draining
-/// altogether cannot keep SIGTERM/SIGINT/SIGHUP from ending the process.
-const SIGNAL_RESTORE_GRACE: Duration = Duration::from_secs(1);
+/// altogether cannot keep a signal from ending or stopping the process.
+const SIGNAL_GRACE: Duration = Duration::from_secs(1);
 
 /// The loan as the signal handlers see it: what was borrowed, settled before
 /// the first handler is installed, and whether it is out at the moment.
@@ -88,7 +88,7 @@ impl Loan {
 }
 
 /// The terminal while it is on loan. It is handed back when this is dropped,
-/// or by a signal handler when the process ends before that.
+/// or by a signal handler when the process ends or stops before that.
 pub(crate) struct TerminalSession {
     output: Output,
     loan: Loan,
@@ -153,6 +153,7 @@ fn install_signal_handlers() -> io::Result<()> {
     sys::install_signal_handler(sys::Signal::Interrupt, handle_exit_signal)?;
     sys::install_signal_handler(sys::Signal::Quit, handle_exit_signal)?;
     sys::install_signal_handler(sys::Signal::Terminate, handle_exit_signal)?;
+    sys::install_signal_handler(sys::Signal::Suspend, handle_suspend_signal)?;
     sys::install_signal_handler(sys::Signal::WindowChanged, handle_resize_signal)
 }
 
@@ -163,21 +164,57 @@ extern "C" fn handle_exit_signal(signal_number: i32) {
     }
 }
 
+/// Ctrl-Z. The terminal goes back to the shell while the process is stopped, and
+/// is borrowed anew when the user returns to it. All of that happens in here,
+/// before a frame that the signal cut short goes on being written.
+///
+/// Without a shell that could continue it, the process does not stop: the
+/// kernel drops the signal, and this runs through without a pause.
+extern "C" fn handle_suspend_signal(signal_number: i32) {
+    let borrowed = hand_back_from_signal();
+    sys::reraise_with_default(signal_number);
+    sys::deliver_pending(signal_number);
+
+    let _ = sys::install_signal_handler(sys::Signal::Suspend, handle_suspend_signal);
+    if borrowed {
+        take_over_from_signal();
+    }
+}
+
 extern "C" fn handle_resize_signal(_: i32) {
     RESIZE_PENDING.store(true, Ordering::Relaxed);
 }
 
 /// Does what dropping the session would, with nothing but async-signal-safe
-/// calls.
-fn hand_back_from_signal() {
-    if let Some(loan) = LOAN.get().filter(|_| BORROWED.load(Ordering::Relaxed)) {
-        for sequence in loan.returning() {
-            sys::write_stdout_raw(
-                sequence,
-                sys::PollTimeout::from_duration(SIGNAL_RESTORE_GRACE),
-            );
+/// calls. Returns whether there was anything to hand back.
+fn hand_back_from_signal() -> bool {
+    let Some(loan) = LOAN.get().filter(|_| BORROWED.load(Ordering::Relaxed)) else {
+        return false;
+    };
+    write_from_signal(loan.returning());
+    // A stopped process that is killed must not hand the terminal back a second
+    // time. The shell has long been using it.
+    BORROWED.store(false, Ordering::Relaxed);
+    true
+}
+
+/// Does what entering the session did, for a process that was stopped.
+fn take_over_from_signal() {
+    if let Some(loan) = LOAN.get() {
+        BORROWED.store(true, Ordering::Relaxed);
+        write_from_signal(loan.taking());
+        // The screen is empty, and nobody tells a stopped process about a new
+        // window size. A resize takes care of both.
+        RESIZE_PENDING.store(true, Ordering::Relaxed);
+    }
+}
+
+fn write_from_signal(sequences: [&'static [u8]; 2]) {
+    let grace = sys::PollTimeout::from_duration(SIGNAL_GRACE);
+    for sequence in sequences {
+        if !sys::write_stdout_raw(sequence, grace) {
+            break;
         }
-        BORROWED.store(false, Ordering::Relaxed);
     }
 }
 

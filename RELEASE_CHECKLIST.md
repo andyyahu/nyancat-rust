@@ -5,8 +5,8 @@ What a person still has to do for a release. Everything a script can decide is i
 ## Before The Release
 
 - Read `CHANGELOG` for the target version, and `README.md`, `nyancat.1`, `ARCHITECTURE.md` and `ROADMAP.md` against what changed since the last release. The tests only compare option names; whether the sentences are still true takes a reader.
-- Watch it in a real terminal: a plain `nyancat`, a resize while it runs, and leaving with Ctrl-C.
-- Install the systemd units as `README.md` describes, connect with a telnet client, and leave with `q`. The gate runs the unit's command, but not under systemd.
+- Watch it in a real terminal: a plain `nyancat`, a resize while it runs, Ctrl-Z and `fg`, and leaving with Ctrl-C.
+- Install the systemd units as `README.md` describes, connect with a telnet client, and leave once with `q` and once with `^]quit`. The gate runs the unit's command, but not under systemd.
 - Run `scripts/benchmark_callgrind.sh 1000` against the last row in [`ARCHITECTURE.md`](ARCHITECTURE.md#performance). Explain a difference or fix it, then add a row.
 
 ## Verification
