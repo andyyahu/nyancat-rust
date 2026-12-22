@@ -5,8 +5,8 @@
 ## Current State
 
 - `master` 是目前主線，已包含 rustified core。
-- Rust 版還沒有發行過，第一個 `v*` tag 會是第一次。
-- 重心在讓程式碼追上 `ARCHITECTURE.md` 裡的目標，再發行。
+- 發行過哪些版本、每一版給使用者什麼，寫在 `CHANGELOG`。
+- 程式碼已經追上 `ARCHITECTURE.md` 裡的目標，沒有已知的缺口。
 
 ## Documentation Map
 
@@ -14,6 +14,7 @@
 - `ARCHITECTURE.md`：這個程式是什麼、三條判準、設計目標、模組邊界、效能（作法和紀錄都只在這裡）、測試為什麼長這樣。
 - `scripts/release_check.sh`：硬性驗證。它檢查什麼，以腳本本身為準。
 - `RELEASE_CHECKLIST.md`：發行時只能由人做的事。
+- `CHANGELOG`：每個發行版給使用者的說明，發行頁的內文就是它。
 - `ROADMAP.md`：後續工程方向與優先順序。
 
 ## Completed Rustification
@@ -112,7 +113,8 @@
 
 這部分會把終端玩具推向正式軟體發行品質。
 
-- `v*` tag 會觸發 `.github/workflows/release.yml`：workflow 先驗證 tag 等於 `v${Cargo.toml version}`，Linux 與 macOS 平行建 archive；兩者都成功後才產生 `SHA256SUMS`、重建未完成的 draft 並發布 immutable GitHub Release。已發布版本不允許 workflow 覆寫 live assets。目前產出 Linux（靜態連結 musl）與 macOS artifact。其他架構和 BSD 等有人需要再說：不先鋪路，也不把路堵死。
+- `v*` tag 會觸發 `.github/workflows/release.yml`：workflow 先驗證 tag 等於 `v${Cargo.toml version}`，建好 archive 才產生 `SHA256SUMS`、重建未完成的 draft 並發布 immutable GitHub Release。已發布版本不允許 workflow 覆寫 live assets。改到版本、`CHANGELOG` 或發行流程的 PR 會先演練一遍，只差最後的發布。
+- 只發行 Linux x86-64 的 archive（靜態連結 musl），因為只有 Linux 是承諾的平台，發行也不該等其他平台的 runner。macOS 從原始碼建，CI 繼續測。要多一個平台，就在 `release.yml` 加一個 job，並寫進 `publish` 的 `needs`。其他架構和 BSD 等有人需要再說：不先鋪路，也不把路堵死。
 - crates.io 發佈仍是「刻意延遲」的決策，`Cargo.toml` 以 `publish = false` 防止誤發。若未來要發布，需先確認 crate 名稱所有權與 token，再以明確 commit 解除此保護。
 - 將 package manifest 檢查納入 release gate，避免發行檔案清單或 metadata 在最後一刻才出問題。
 - 確認 manpage、systemd service、README 安裝步驟一致。
