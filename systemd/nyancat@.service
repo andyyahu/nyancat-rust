@@ -6,6 +6,8 @@ Documentation=man:nyancat(1)
 ExecStart=/usr/bin/nyancat -t
 StandardInput=socket
 StandardOutput=socket
+# Without this line errors go where the output goes: onto the visitor's screen.
+StandardError=journal
 
 # The process only animates over the socket on stdin/stdout: no filesystem
 # writes, no devices, no new sockets, no privileges. Sandbox accordingly.

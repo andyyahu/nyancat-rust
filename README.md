@@ -54,7 +54,7 @@ Then connect with:
 telnet localhost 23
 ```
 
-Press `q` or Ctrl-C to leave; the server then restores your terminal before it closes the connection. Closing the connection from the client side (`^]` then `quit`) also works, but the server cannot tidy up after that: the last picture stays on the screen and the cursor stays hidden until you run `reset`.
+Press `q` or Ctrl-C to leave; the server then clears the screen before it closes the connection. After closing the connection from the client side (`^]` then `quit`) the last picture stays on the screen until you clear it. Either way your terminal works as before: a telnet session changes neither the cursor nor the title, because it could not give them back to a client that hangs up.
 
 Example systemd service files are included in the `systemd/` directory.
 The supplied service expects the executable at `/usr/bin/nyancat`; adjust
@@ -121,7 +121,7 @@ nyancat -T
 | `-t` | `--telnet` | Speak Telnet over stdin/stdout; does not open a port |
 | `-T` | `--truecolor` | Enable 24-bit TrueColor rendering |
 | `-n` | `--no-counter` | Do not display the timer |
-| `-s` | `--no-title` | Do not set titlebar text |
+| `-s` | `--no-title` | Do not set titlebar text (a telnet session never does) |
 | `-e` | `--no-clear` | Do not clear screen between frames |
 | `-b` | `--benchmark` | Run with 0ms delay (Warning: high CPU) |
 | `-d` | `--delay` | Set delay (10ms - 1000ms) |
@@ -135,9 +135,12 @@ nyancat -T
 | `-h` | `--help` | Show help message |
 | `-V` | `--version` | Show version information |
 
+A crop never makes the picture larger than the terminal. Of a range that does not fit, the middle is shown, and a single edge only takes away from the picture you would see without it. A pipe or a file gets the size you ask for.
+
 ### Environment
 
-- `NO_COLOR` — when set to a non-empty value, nyancat renders in monochrome ASCII and omits styling from help and diagnostics (honoring [no-color.org](https://no-color.org)). Render-mode selection does not apply to telnet sessions, where color is the connecting client's concern.
+- `TERM` — selects the palette: 256 colors, 16 colors, or plain characters for terminals without color. A name nyancat does not know counts as a 256-color terminal if `COLORTERM` is `truecolor` or `24bit`. 24-bit color is only used with `--truecolor`.
+- `NO_COLOR` — when set to a non-empty value, nyancat renders in monochrome ASCII and omits styling from the introduction, help and diagnostics (honoring [no-color.org](https://no-color.org)). Render-mode selection does not apply to telnet sessions, where color is the connecting client's concern.
 
 ## 🔧 Development
 
@@ -169,6 +172,7 @@ scripts/release_archive.sh
 - `src/main.rs` - Startup orchestration
 - `src/animation.rs` - Frame data
 - `src/cli.rs` - Command-line parsing and configuration
+- `src/crop.rs` - Which part of the animation is shown
 - `src/render.rs` - Render orchestration and frame composition
 - `src/render/` - The pictures, what the terminal still needs of them, palettes, the frame clock, and benchmark accounting
 - `src/telnet.rs` - Telnet negotiation

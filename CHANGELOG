@@ -39,10 +39,20 @@ Unreleased (Rust Edition)
         * The counter no longer wraps and scrolls the picture on terminals too narrow for it.
         * A stdout that is open but not writable is reported as an error instead of being ignored.
         * Telnet sessions on a socket that was handed over in non-blocking mode no longer end when its buffer first fills up.
-        * Telnet sessions no longer use the alternate screen, so a client that hangs up with ^]quit is no longer stuck on it. Its cursor still stays hidden until a reset.
+        * Telnet sessions no longer use the alternate screen, hide the cursor or set the title, so nothing is left to repair after a client hangs up with ^]quit. The cursor shows in the top left corner of the picture instead.
         * The window title is restored on exit where the terminal can save it. nyancat no longer renames screen or tmux windows; terminals that do not know that sequence, xterm among them, printed its text into the shell.
         * Ctrl-\ restores the terminal like the other ways to leave.
         * Ctrl-Z gives the terminal back to the shell, and fg takes it again and redraws the picture in the current window size.
+        * The picture is never larger than the terminal. A crop that does not fit shows its middle instead of wrapping or scrolling on every frame.
+        * A crop that leaves nothing to show is an error that names the available range, instead of an empty picture.
+        * --no-clear draws in place wherever the cursor is, instead of scrolling on every frame and filling the scrollback.
+        * A 40-column VT100 shows the whole cat instead of its left half.
+        * alacritty, foot, wezterm, contour, rio and rxvt-unicode-256color get 256 colors, and so does any terminal that sets COLORTERM to truecolor or 24bit. A dumb terminal gets characters.
+        * NO_COLOR holds for the introduction as well.
+        * Telnet windows beyond 512 columns, 256 rows or 65,536 cells are drawn on as far as that goes, instead of getting an 80x24 picture after two seconds.
+        * A telnet client that hangs up during negotiation ends its session at once.
+        * The included systemd service writes its errors to the journal instead of the visitor's screen.
+        * The message of an internal error is no longer lost with the alternate screen.
         * Linux release archives contain a static binary that needs no particular libc version.
         * Building for a platform whose signal and ioctl numbers are unknown now fails instead of producing a binary that cannot see the terminal size (Linux on PowerPC, SPARC and MIPS).
     * DOCUMENTATION:

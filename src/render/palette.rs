@@ -210,6 +210,11 @@ impl Palette {
         self.sequences[entry.symbol.as_byte() as usize] = Sequence::new(entry.value);
     }
 
+    /// Whether the picture is made of colours, not of characters.
+    pub(super) fn has_color(&self) -> bool {
+        self.output.is_some()
+    }
+
     #[inline]
     pub(super) fn sequence(&self, symbol: FrameSymbol) -> &Sequence {
         &self.sequences[symbol.as_byte() as usize]

@@ -5,8 +5,9 @@ use crate::cli::Config;
 use crate::output::{EarlyEnd, Output};
 use crate::sys;
 use crate::telnet::SessionInput;
-use crate::terminal::{TerminalSize, terminal_size};
+use crate::terminal::Canvas;
 use std::io;
+use std::panic;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -35,15 +36,16 @@ enum Screen {
     /// A screen of its own, without a cursor. The one in use before, with
     /// everything on it, is still there afterwards.
     Alternate,
-    /// The one in use, wiped, without a cursor. For a telnet client, who can
-    /// hang up before anything is handed back: on this screen their shell
-    /// goes on, while the alternate one would keep them until they reset it.
+    /// The one in use, wiped.
     Wiped,
     /// None. The animation is drawn at the cursor (`--no-clear`).
     Inline,
 }
 
 impl Loan {
+    /// A telnet client can hang up at any moment, and nothing can be handed back
+    /// to it then. So it is not asked for anything: no screen of its own, no
+    /// title, and its cursor stays visible.
     pub(crate) fn new(config: &Config) -> Self {
         Self {
             screen: match (config.clear_screen, config.telnet) {
@@ -51,7 +53,7 @@ impl Loan {
                 (true, true) => Screen::Wiped,
                 (false, _) => Screen::Inline,
             },
-            title: config.set_title,
+            title: config.set_title && !config.telnet,
         }
     }
 
@@ -67,7 +69,7 @@ impl Loan {
         };
         let screen: &[u8] = match self.screen {
             Screen::Alternate => b"\x1b[?1049h\x1b[H\x1b[2J\x1b[?25l",
-            Screen::Wiped => b"\x1b[H\x1b[2J\x1b[?25l",
+            Screen::Wiped => b"\x1b[H\x1b[2J",
             Screen::Inline => b"\x1b[s",
         };
         [title, screen]
@@ -77,7 +79,7 @@ impl Loan {
     const fn returning(self) -> [&'static [u8]; 2] {
         let screen: &[u8] = match self.screen {
             Screen::Alternate => b"\x1b[?25h\x1b[0m\x1b[?1049l",
-            Screen::Wiped => b"\x1b[?25h\x1b[0m\x1b[H\x1b[2J",
+            Screen::Wiped => b"\x1b[0m\x1b[H\x1b[2J",
             Screen::Inline => b"\x1b[0m\n",
         };
         // Only a title that was saved may be taken off the stack again. The
@@ -98,6 +100,7 @@ impl TerminalSession {
     pub(crate) fn enter(output: Output, loan: Loan) -> Result<Self, EarlyEnd> {
         let loan = *LOAN.get_or_init(|| loan);
         install_signal_handlers()?;
+        hand_back_before_panic_messages();
 
         // Any part of the sequences may arrive even if the write fails, so the
         // loan starts before it.
@@ -114,11 +117,24 @@ impl TerminalSession {
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
-        // How the session ended is already decided, and when it ended because
-        // nobody reads any more this goes nowhere either.
-        let _ = self.output.send(&self.loan.returning().concat());
-        BORROWED.store(false, Ordering::Relaxed);
+        // A panic has handed it back already.
+        if BORROWED.load(Ordering::Relaxed) {
+            // How the session ended is decided by now, and when it ended because
+            // nobody reads any more this goes nowhere either.
+            let _ = self.output.send(&self.loan.returning().concat());
+            BORROWED.store(false, Ordering::Relaxed);
+        }
     }
+}
+
+/// The message of a panic is printed before anything is dropped. On the alternate
+/// screen it would vanish along with that, and nobody could report it.
+fn hand_back_before_panic_messages() {
+    let print_message = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        hand_back_now();
+        print_message(info);
+    }));
 }
 
 /// How a session hears from whoever is watching. Once the animation runs, this
@@ -132,14 +148,13 @@ pub(crate) enum Viewer {
 }
 
 impl Viewer {
-    /// The new size of the viewer's window, if it changed since the last call.
-    /// Never waits.
-    pub(crate) fn poll_resize(&mut self) -> Result<Option<TerminalSize>, EarlyEnd> {
+    /// The viewer's window, if its size changed since the last call. Never waits.
+    pub(crate) fn poll_resize(&mut self) -> Result<Option<Canvas>, EarlyEnd> {
         match self {
             Self::Local => Ok(RESIZE_PENDING
                 .swap(false, Ordering::Relaxed)
-                .then(terminal_size)),
-            Self::Telnet(input) => input.poll(),
+                .then(Canvas::local)),
+            Self::Telnet(input) => Ok(input.poll()?.map(Canvas::Terminal)),
         }
     }
 }
@@ -158,7 +173,7 @@ fn install_signal_handlers() -> io::Result<()> {
 }
 
 extern "C" fn handle_exit_signal(signal_number: i32) {
-    hand_back_from_signal();
+    hand_back_now();
     if !sys::reraise_with_default(signal_number) {
         sys::exit(128 + signal_number);
     }
@@ -171,7 +186,7 @@ extern "C" fn handle_exit_signal(signal_number: i32) {
 /// Without a shell that could continue it, the process does not stop: the
 /// kernel drops the signal, and this runs through without a pause.
 extern "C" fn handle_suspend_signal(signal_number: i32) {
-    let borrowed = hand_back_from_signal();
+    let borrowed = hand_back_now();
     sys::reraise_with_default(signal_number);
     sys::deliver_pending(signal_number);
 
@@ -185,9 +200,10 @@ extern "C" fn handle_resize_signal(_: i32) {
     RESIZE_PENDING.store(true, Ordering::Relaxed);
 }
 
-/// Does what dropping the session would, with nothing but async-signal-safe
-/// calls. Returns whether there was anything to hand back.
-fn hand_back_from_signal() -> bool {
+/// Does what dropping the session would, from a signal handler or a panic: with
+/// nothing but async-signal-safe calls. Returns whether there was anything to
+/// hand back.
+fn hand_back_now() -> bool {
     let Some(loan) = LOAN.get().filter(|_| BORROWED.load(Ordering::Relaxed)) else {
         return false;
     };
@@ -221,6 +237,42 @@ fn write_from_signal(sequences: [&'static [u8]; 2]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env;
+    use std::io::Read;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::{Command, Stdio};
+
+    /// Runs this test again as a process of its own, because a session takes
+    /// over the signal handlers and the panic hook for good.
+    #[test]
+    fn a_panic_message_comes_after_the_terminal_is_handed_back() {
+        const INSIDE: &str = "NYANCAT_TEST_PANIC_IN_A_SESSION";
+        if env::var_os(INSIDE).is_some() {
+            let loan = Loan::new(&Config::default());
+            let _session = TerminalSession::enter(Output::to_terminal().unwrap(), loan).unwrap();
+            panic!("out of pop tarts");
+        }
+
+        // One socket for both, to see in which order they are written.
+        let (mut terminal, inside) = UnixStream::pair().unwrap();
+        let status = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("runtime::tests::a_panic_message_comes_after_the_terminal_is_handed_back")
+            .env(INSIDE, "1")
+            .stdin(Stdio::null())
+            .stdout(OwnedFd::from(inside.try_clone().unwrap()))
+            .stderr(OwnedFd::from(inside))
+            .status()
+            .unwrap();
+        let mut output = String::new();
+        terminal.read_to_string(&mut output).unwrap();
+
+        assert!(!status.success());
+        let (before, message) = output.split_once("out of pop tarts").unwrap();
+        assert!(before.contains("\x1b[?1049l\x1b[23;0t"), "{before:?}");
+        assert!(!message.contains('\x1b'), "handed back twice: {message:?}");
+    }
 
     #[test]
     fn a_session_borrows_the_alternate_screen_the_cursor_and_the_title() {
@@ -238,15 +290,14 @@ mod tests {
     }
 
     #[test]
-    fn a_telnet_session_stays_out_of_the_alternate_screen() {
+    fn a_telnet_session_borrows_nothing_but_the_space_on_the_screen() {
         let loan = Loan::new(&Config {
             telnet: true,
-            set_title: false,
             ..Config::default()
         });
 
-        assert_eq!(loan.taking().concat(), b"\x1b[H\x1b[2J\x1b[?25l");
-        assert_eq!(loan.returning().concat(), b"\x1b[?25h\x1b[0m\x1b[H\x1b[2J");
+        assert_eq!(loan.taking().concat(), b"\x1b[H\x1b[2J");
+        assert_eq!(loan.returning().concat(), b"\x1b[0m\x1b[H\x1b[2J");
     }
 
     #[test]

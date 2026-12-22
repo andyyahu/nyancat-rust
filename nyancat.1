@@ -29,7 +29,7 @@ Enable 24-bit TrueColor mode (high-definition rendering).
 Do not display the timer.
 .TP
 .B \-s, \-\-no\-title
-Do not set the titlebar text.
+Do not set the titlebar text. A telnet session never does.
 .TP
 .B \-e, \-\-no\-clear
 Do not clear the display between frames.
@@ -77,6 +77,11 @@ Accepted range: 1 to 10000.
 Crop the animation to the given height.
 .br
 Accepted range: 1 to 10000.
+.PP
+A crop never makes the picture larger than the terminal.
+Of a range that does not fit, the middle is shown, and a single edge only takes
+away from the picture that is shown without it.
+A pipe or a file gets the size that is asked for.
 .TP
 .B \-h, \-\-help
 Show help message and exit.
@@ -85,8 +90,17 @@ Show help message and exit.
 Show version information and exit.
 .SH ENVIRONMENT
 .TP
+.B TERM
+Selects the palette: 256 colors, 16 colors, or plain characters for terminals without color.
+.TP
+.B COLORTERM
+If it is truecolor or 24bit, a terminal whose name in
+.B TERM
+is unknown counts as a 256-color terminal. 24-bit color is only used with
+.B \-\-truecolor.
+.TP
 .B NO_COLOR
-When set to a non-empty value, render in monochrome ASCII and omit styling from help and diagnostics (see https://no\-color.org). Render-mode selection is ignored in telnet mode, where color is the connecting client's concern.
+When set to a non-empty value, render in monochrome ASCII and omit styling from the introduction, help and diagnostics (see https://no\-color.org). Render-mode selection is ignored in telnet mode, where color is the connecting client's concern.
 .SH TELNET DEPLOYMENT
 .PP
 Network access requires a socket activation or inetd-style service.
@@ -97,10 +111,9 @@ to a trusted interface, such as 127.0.0.1:23, or restrict TCP port 23 with a fir
 .PP
 A connected user leaves with
 .B q
-or Ctrl\-C, after which the server restores their terminal and closes the connection.
-After closing the connection from the telnet client instead, the last picture stays on that terminal and the cursor stays hidden until
-.B reset
-is run.
+or Ctrl\-C, after which the server clears the screen and closes the connection.
+After closing the connection from the telnet client instead, the last picture stays on the screen until it is cleared.
+A telnet session changes neither the cursor nor the title of that terminal, because it could not give them back to a client that hangs up.
 .SH HOMEPAGE
 .PP
 .B Homepage:

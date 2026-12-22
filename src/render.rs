@@ -8,10 +8,11 @@ mod render_loop;
 mod screen;
 
 use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH, FrameSymbol, frame_count};
-use crate::cli::{AxisCrop, AxisRange, Config};
+use crate::cli::Config;
+use crate::crop::{AxisCrop, Crop};
 use crate::output::EarlyEnd;
 use crate::runtime::{TerminalSession, Viewer};
-use crate::terminal::TerminalSize;
+use crate::terminal::{Canvas, TerminalSize};
 pub(crate) use benchmark::BenchmarkReport;
 use benchmark::BenchmarkTracker;
 use frame_buffer::FrameBuffer;
@@ -19,66 +20,60 @@ pub(crate) use palette::Palette;
 use picture::{for_each_change, for_each_run};
 use reel::Reel;
 use render_loop::RenderLoop;
-use std::io::Write;
+use std::io::{self, Write};
+use std::ops::Range;
 use std::thread;
 use std::time::Duration;
 
+/// The part of the animation that is shown, and the size of the terminal it is
+/// laid out for. On a terminal it always fits, so no picture wraps or scrolls,
+/// and none takes more work than the terminal is large.
 pub(crate) struct RenderState {
     terminal_size: TerminalSize,
-    row_crop: AxisCrop,
-    col_crop: AxisCrop,
-    min_row: i32,
-    max_row: i32,
-    min_col: i32,
-    max_col: i32,
+    rows: Range<i32>,
+    cols: Range<i32>,
 }
 
 impl RenderState {
-    pub(crate) fn new(config: &Config, terminal_size: TerminalSize) -> Self {
-        let mut state = Self {
-            terminal_size,
-            row_crop: config.crop.rows,
-            col_crop: config.crop.cols,
-            min_row: 0,
-            max_row: 0,
-            min_col: 0,
-            max_col: 0,
+    pub(crate) fn new(config: &Config, palette: &Palette, canvas: Canvas) -> Self {
+        let Crop { rows, cols } = config.crop;
+        let resolve = match canvas {
+            Canvas::Terminal(_) => AxisCrop::fit,
+            Canvas::Endless => AxisCrop::resolve,
         };
-        state.recalculate_bounds();
-        state
-    }
-
-    fn update_terminal_size(&mut self, size: TerminalSize) {
-        self.terminal_size = size;
-        if self.row_crop.is_terminal_dependent() || self.col_crop.is_terminal_dependent() {
-            self.recalculate_bounds();
+        let terminal_size = canvas.size();
+        // Every row ends in a newline, so the picture needs the line below it
+        // even without the counter.
+        let row_room = terminal_size.height() - 1;
+        let col_room = terminal_size.width() / palette.cell_width as i32;
+        Self {
+            terminal_size,
+            rows: resolve(rows, FRAME_HEIGHT, row_room),
+            cols: resolve(cols, FRAME_WIDTH, col_room),
         }
     }
 
-    fn recalculate_bounds(&mut self) {
-        let rows = self.row_crop.resolve(self.automatic_row_range());
-        let cols = self.col_crop.resolve(self.automatic_col_range());
-
-        self.min_row = rows.min;
-        self.max_row = rows.max;
-        self.min_col = cols.min;
-        self.max_col = cols.max;
-    }
-
-    fn automatic_col_range(&self) -> AxisRange {
-        let terminal_width = self.terminal_size.width();
-        AxisRange::new(
-            (FRAME_WIDTH as i32 - terminal_width / 2) / 2,
-            (FRAME_WIDTH as i32 + terminal_width / 2) / 2,
-        )
-    }
-
-    fn automatic_row_range(&self) -> AxisRange {
-        let terminal_height = self.terminal_size.height();
-        AxisRange::new(
-            (FRAME_HEIGHT as i32 - (terminal_height - 1)) / 2,
-            (FRAME_HEIGHT as i32 + (terminal_height - 1)) / 2,
-        )
+    /// Reports a crop that leaves nothing of the picture. `uncropped` is what
+    /// the same terminal shows without one.
+    pub(crate) fn check_crop(&self, uncropped: &Self) -> io::Result<()> {
+        for (axis, cells, all) in [
+            ("row", &self.rows, &uncropped.rows),
+            ("column", &self.cols, &uncropped.cols),
+        ] {
+            if cells.is_empty() && !all.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "the {axis} crop leaves nothing to show; at {}x{} the {axis}s go from {} to {}",
+                        self.terminal_size.width(),
+                        self.terminal_size.height(),
+                        all.start,
+                        all.end
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -117,7 +112,7 @@ impl<'a> Painter<'a> {
     /// counter's \x1b[J would otherwise fill on the last row only, leaving a
     /// one-cell protrusion at the bottom-right corner.
     fn finish_row(&self, out: &mut FrameBuffer) {
-        if self.palette.output.is_some() {
+        if self.palette.has_color() {
             out.push_bytes(b"\x1b[K");
         }
     }
@@ -142,7 +137,7 @@ impl<'a> Renderer<'a> {
         elapsed_seconds: u64,
     ) {
         let mut painter = Painter::new(self.palette);
-        for y in state.min_row..state.max_row {
+        for y in state.rows.clone() {
             Self::render_row(out, &mut painter, state, frame_index, y);
             out.push_newlines(self.config.telnet, 1);
         }
@@ -157,8 +152,7 @@ impl<'a> Renderer<'a> {
         frame_index: usize,
         y: i32,
     ) {
-        let columns = state.min_col..state.max_col;
-        for_each_run(frame_index, y, columns, |symbol, count| {
+        for_each_run(frame_index, y, state.cols.clone(), |symbol, count| {
             painter.paint(out, symbol, count);
         });
         painter.finish_row(out);
@@ -167,14 +161,13 @@ impl<'a> Renderer<'a> {
     /// Whether single cells can be addressed: the picture starts at a known
     /// place, and it fits, so that nothing wraps or scrolls.
     fn can_update(&self, state: &RenderState) -> bool {
-        let rows = state.max_row - state.min_row;
-        let columns = (state.max_col - state.min_col) * self.palette.cell_width as i32;
-        let counter_rows = i32::from(self.config.show_counter);
+        let rows = state.rows.len() as i32;
+        let columns = state.cols.len() as i32 * self.palette.cell_width as i32;
 
         self.config.clear_screen
             && rows > 0
             && columns > 0
-            && rows + counter_rows <= state.terminal_size.height()
+            && rows < state.terminal_size.height()
             && columns <= state.terminal_size.width()
     }
 
@@ -188,7 +181,7 @@ impl<'a> Renderer<'a> {
         let to = (tick % loop_length as u64) as usize;
         let mut painter = Painter::new(self.palette);
 
-        for (line, y) in (state.min_row..state.max_row).enumerate() {
+        for (line, y) in state.rows.clone().enumerate() {
             let ticks_since_turn = (to + loop_length - line % loop_length) % loop_length;
             if ticks_since_turn < ticks {
                 out.push_cursor_position(line, 0);
@@ -212,11 +205,10 @@ impl<'a> Renderer<'a> {
         // Where the cursor stands after the last change drawn in this row.
         let mut cursor = None;
 
-        let columns = state.min_col..state.max_col;
-        for_each_change(from, to, y, columns, |start, symbol, count| {
+        for_each_change(from, to, y, state.cols.clone(), |start, symbol, count| {
             match cursor {
                 None => {
-                    let column = (start - state.min_col) as usize * cell_width;
+                    let column = (start - state.cols.start) as usize * cell_width;
                     out.push_cursor_position(line, column);
                 }
                 Some(cursor) if cursor < start => {
@@ -228,7 +220,7 @@ impl<'a> Renderer<'a> {
             cursor = Some(start + count as i32);
         });
 
-        if cursor == Some(state.max_col) {
+        if cursor == Some(state.cols.end) {
             painter.finish_row(out);
         }
     }
@@ -242,7 +234,7 @@ impl<'a> Renderer<'a> {
         backdrop: FrameSymbol,
     ) {
         if self.config.show_counter {
-            out.push_cursor_position((state.max_row - state.min_row) as usize, 0);
+            out.push_cursor_position(state.rows.len(), 0);
             Painter::new(self.palette).paint(out, backdrop, 0);
             self.render_counter(out, state, elapsed_seconds);
         }
@@ -256,7 +248,7 @@ impl<'a> Renderer<'a> {
 
             // ASCII palettes (Vt220/Vt100, and NO_COLOR) carry no background, so
             // the counter omits its color escapes there and stays colorless.
-            let colored = self.palette.output.is_some();
+            let colored = self.palette.has_color();
             // Centering width is derived from the surrounding text length, not a
             // hardcoded constant, so the layout stays correct if the text changes.
             let text_len = (PREFIX.len() + SUFFIX.len()) as i32 + decimal_digits(elapsed_seconds);
@@ -300,26 +292,18 @@ pub(crate) fn run(
     session: &mut TerminalSession,
 ) -> Result<Option<BenchmarkReport>, EarlyEnd> {
     if config.show_intro {
-        show_intro(session, config)?;
+        show_intro(session, config, palette)?;
     }
 
     let mut reel = Reel::new(Renderer::new(config, palette), state);
     let mut buffer = FrameBuffer::with_capacity(32 * 1024);
     let mut render_loop = RenderLoop::new(config.delay);
     let mut benchmark = config.benchmark.then(BenchmarkTracker::new);
-    let mut new_size = None;
 
+    if !config.clear_screen {
+        buffer.push_room(config.telnet, reel.lines());
+    }
     loop {
-        buffer.clear();
-        if let Some(size) = new_size {
-            reel.resize(size);
-            if config.clear_screen {
-                // The previous frame was drawn for the old terminal size. Clear
-                // the screen so a now-narrower (or shorter) frame cannot leave
-                // stale cells along the right edge or below the animation.
-                buffer.push_bytes(b"\x1b[0m\x1b[2J");
-            }
-        }
         reel.draw(
             &mut buffer,
             render_loop.tick(),
@@ -336,64 +320,95 @@ pub(crate) fn run(
 
         render_loop.wait_for_next_tick();
 
+        buffer.clear();
         // Placed after the frame limit check so finite runs (smoke tests,
         // goldens) never depend on what a telnet client sends.
-        new_size = viewer.poll_resize()?;
-    }
-}
-
-fn show_intro(session: &mut TerminalSession, config: &Config) -> Result<(), EarlyEnd> {
-    let telnet = config.telnet;
-    let countdown_clock = 5;
-
-    for k in 0..countdown_clock {
-        let mut buffer = FrameBuffer::with_capacity(1024);
-        buffer.push_newlines(telnet, 3);
-        buffer.push_bytes(b"                             \x1b[1mNyancat Telnet Server\x1b[0m");
-        buffer.push_newlines(telnet, 2);
-        buffer.push_bytes(
-            b"             original by \x1b[1;32mK. Lange\x1b[0m; Rust edition by \x1b[1;34mAndy\x1b[0m",
-        );
-        buffer.push_newlines(telnet, 2);
-        buffer.push_bytes(b"        If things don't look right, try:");
-        buffer.push_newlines(telnet, 1);
-        buffer.push_bytes(b"                TERM=fallback telnet ...");
-        buffer.push_newlines(telnet, 2);
-        buffer.push_bytes(b"        Or on Windows:");
-        buffer.push_newlines(telnet, 1);
-        buffer.push_bytes(b"                telnet -t vtnt ...");
-        buffer.push_newlines(telnet, 2);
-        buffer.push_bytes(b"        Problems? Check the website:");
-        buffer.push_newlines(telnet, 1);
-        buffer.push_bytes(b"        \x1b[1;34mhttps://github.com/andyyahu/nyancat-rust\x1b[0m");
-        buffer.push_newlines(telnet, 2);
-        buffer.push_bytes(b"        This is a telnet server, remember your escape keys!");
-        buffer.push_newlines(telnet, 1);
-        // q and Ctrl-C come first because only they let the server restore
-        // the terminal; after ^]quit the client has already hung up.
-        buffer.push_bytes(
-            b"                \x1b[1;31mq\x1b[0m or \x1b[1;31mCtrl-C\x1b[0m to exit (\x1b[1;31m^]quit\x1b[0m if that fails)",
-        );
-        buffer.push_newlines(telnet, 2);
-        push_intro_countdown(&mut buffer, telnet, countdown_clock - k);
-
-        session.send(buffer.as_bytes())?;
-        thread::sleep(Duration::from_millis(400));
-        if config.clear_screen {
-            session.send(b"\x1b[H")?;
-        } else {
-            session.send(b"\x1b[u")?;
+        if let Some(canvas) = viewer.poll_resize()? {
+            reel.resize(canvas);
+            // The last picture was drawn for the old size. What a narrower or
+            // shorter one does not cover would stay.
+            if config.clear_screen {
+                buffer.push_bytes(b"\x1b[0m\x1b[2J");
+            } else {
+                buffer.push_bytes(b"\x1b[u\x1b[0m\x1b[J");
+                buffer.push_room(config.telnet, reel.lines());
+            }
         }
     }
-
-    if config.clear_screen {
-        session.send(b"\x1b[H\x1b[2J")?;
-    }
-
-    Ok(())
 }
 
-fn push_intro_countdown(out: &mut FrameBuffer, telnet: bool, count: i32) {
+fn show_intro(
+    session: &mut TerminalSession,
+    config: &Config,
+    palette: &Palette,
+) -> Result<(), EarlyEnd> {
+    const COUNTDOWN: u32 = 5;
+    const STEP: Duration = Duration::from_millis(400);
+
+    let text = intro_text(palette.has_color());
+    let mut buffer = FrameBuffer::with_capacity(1024);
+    if !config.clear_screen {
+        buffer.push_room(config.telnet, text.lines().count() + 1);
+    }
+    for count in (1..=COUNTDOWN).rev() {
+        push_intro(&mut buffer, config.telnet, &text, count);
+        session.send(buffer.as_bytes())?;
+        thread::sleep(STEP);
+
+        buffer.clear();
+        buffer.push_frame_prefix(config.clear_screen);
+    }
+
+    buffer.push_bytes(b"\x1b[J");
+    session.send(buffer.as_bytes())
+}
+
+/// The introduction. Where the animation has no colour, it has none either.
+fn intro_text(colored: bool) -> String {
+    let style = |attributes: &str, text: &str| {
+        if colored {
+            format!("\x1b[{attributes}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    };
+    let title = style("1", "Nyancat Telnet Server");
+    let original_author = style("1;32", "K. Lange");
+    let author = style("1;34", "Andy");
+    let website = style("1;34", "https://github.com/andyyahu/nyancat-rust");
+    // q and Ctrl-C come first because only they let the server clear the screen
+    // behind it; after ^]quit the client has already hung up.
+    let [q, ctrl_c, hang_up] = ["q", "Ctrl-C", "^]quit"].map(|keys| style("1;31", keys));
+
+    format!(
+        "
+
+
+                             {title}
+
+             original by {original_author}; Rust edition by {author}
+
+        If things don't look right, try:
+                TERM=fallback telnet ...
+
+        Or on Windows:
+                telnet -t vtnt ...
+
+        Problems? Check the website:
+        {website}
+
+        This is a telnet server, remember your escape keys!
+                {q} or {ctrl_c} to exit ({hang_up} if that fails)
+
+"
+    )
+}
+
+fn push_intro(out: &mut FrameBuffer, telnet: bool, text: &str, count: u32) {
+    for line in text.lines() {
+        out.push_bytes(line.as_bytes());
+        out.push_newlines(telnet, 1);
+    }
     let _ = write!(out, "        Starting in {count}...                ");
     out.push_newlines(telnet, 1);
 }
@@ -416,8 +431,8 @@ mod tests {
         terminal_size: TerminalSize,
         elapsed_seconds: u64,
     ) -> Vec<u8> {
-        let state = RenderState::new(config, terminal_size);
         let palette = Palette::new(terminal_type);
+        let state = RenderState::new(config, &palette, Canvas::Terminal(terminal_size));
         let renderer = Renderer::new(config, &palette);
         let mut out = FrameBuffer::with_capacity(32 * 1024);
 
@@ -440,7 +455,7 @@ mod tests {
     /// 64-cell frame on all four sides, so the rainbow tail that continues
     /// past its left edge is part of the picture.
     fn describe_animation() -> String {
-        const SIZE: (u16, u16) = (200, 70);
+        const SIZE: TerminalSize = TerminalSize::new(200, 70);
         const PALETTES: &[TerminalType] = &[
             TerminalType::Xterm256,
             TerminalType::Ansi16,
@@ -456,16 +471,16 @@ mod tests {
             show_counter: false,
             ..Config::default()
         };
-        let state = RenderState::new(&config, TerminalSize::new(SIZE.0, SIZE.1));
         let mut description = format!(
             "default delay {} ms\nscreen {}x{}\n",
             config.delay.as_millis(),
-            SIZE.0,
-            SIZE.1
+            SIZE.width(),
+            SIZE.height()
         );
 
         for &terminal_type in PALETTES {
             let palette = Palette::new(terminal_type);
+            let state = RenderState::new(&config, &palette, Canvas::Terminal(SIZE));
             let renderer = Renderer::new(&config, &palette);
             let frames: Vec<Vec<u8>> = (0..frame_count())
                 .map(|frame_index| {
@@ -477,7 +492,7 @@ mod tests {
                 .collect();
 
             // The frames share one screen, as they do in a terminal.
-            let mut screen = Screen::new(SIZE.0.into(), SIZE.1.into());
+            let mut screen = Screen::new(SIZE.width() as usize, SIZE.height() as usize);
             for (frame_index, frame) in frames.iter().enumerate() {
                 screen.draw(frame);
                 writeln!(
@@ -566,6 +581,25 @@ mod tests {
         assert!(!bytes_contain(&out, b"\x1b["));
     }
 
+    /// The palette for a real VT100 has one character per cell, not two.
+    #[test]
+    fn a_vt100_screen_is_filled_from_edge_to_edge() {
+        let config = Config {
+            show_counter: false,
+            ..Config::default()
+        };
+        let out = render_test_frame_for_terminal(
+            &config,
+            TerminalType::Vt100Ascii,
+            TerminalSize::new(40, 24),
+            0,
+        );
+
+        let rows: Vec<&[u8]> = out.trim_ascii_end().split(|&byte| byte == b'\n').collect();
+        assert_eq!(rows.len(), 23);
+        assert!(rows.iter().all(|row| row.len() == 40));
+    }
+
     #[test]
     fn counter_uses_supplied_elapsed_seconds() {
         let config = Config::default();
@@ -599,15 +633,29 @@ mod tests {
     }
 
     #[test]
-    fn intro_countdown_uses_telnet_newline() {
-        let mut out = FrameBuffer::with_capacity(64);
+    fn the_intro_ends_every_line_the_way_telnet_wants_it() {
+        let mut out = FrameBuffer::with_capacity(1024);
 
-        push_intro_countdown(&mut out, true, 5);
+        push_intro(&mut out, true, &intro_text(true), 5);
 
+        let lines: Vec<_> = out.as_bytes().split(|&byte| byte == b'\n').collect();
+        let (last, lines) = lines.split_last().unwrap();
+        assert!(last.is_empty());
+        assert!(lines.iter().all(|line| line.ends_with(b"\r\0")));
         assert_eq!(
-            out.as_bytes(),
-            b"        Starting in 5...                \r\0\n"
+            lines.last().unwrap(),
+            b"        Starting in 5...                \r\0"
         );
+    }
+
+    #[test]
+    fn the_intro_has_colour_only_where_the_animation_has() {
+        let colored = intro_text(true);
+        let plain = intro_text(false);
+
+        assert!(colored.contains("\x1b[1;31mq\x1b[0m or "));
+        assert!(!plain.contains('\x1b'));
+        assert!(plain.contains("q or Ctrl-C to exit (^]quit if that fails)"));
     }
 
     #[test]

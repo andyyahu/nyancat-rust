@@ -1,117 +1,9 @@
 use crate::animation::{FRAME_HEIGHT, FRAME_WIDTH};
+use crate::crop::{AxisCrop, Crop};
 use crate::output::{EarlyEnd, Output};
 use std::fmt;
 use std::num::NonZeroU32;
 use std::time::Duration;
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct CropBounds {
-    pub(crate) rows: AxisCrop,
-    pub(crate) cols: AxisCrop,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct AxisRange {
-    pub(crate) min: i32,
-    pub(crate) max: i32,
-}
-
-impl AxisRange {
-    pub(crate) const fn new(min: i32, max: i32) -> Self {
-        Self { min, max }
-    }
-
-    const fn with_min(self, min: i32) -> Self {
-        Self { min, ..self }
-    }
-
-    const fn with_max(self, max: i32) -> Self {
-        Self { max, ..self }
-    }
-
-    #[cfg(test)]
-    const fn as_pair(self) -> (i32, i32) {
-        (self.min, self.max)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum AxisCrop {
-    #[default]
-    Auto,
-    AutoBounded {
-        min: Option<i32>,
-        max: Option<i32>,
-    },
-    Fixed(AxisRange),
-}
-
-impl AxisCrop {
-    fn centered(frame_size: i32, size: i32) -> Self {
-        // Compute in i64 so large --width/--height values cannot overflow the
-        // i32 sum/difference. Release builds have no overflow checks and would
-        // otherwise wrap silently into garbage crop bounds.
-        let frame_size = i64::from(frame_size);
-        let size = i64::from(size);
-        Self::Fixed(AxisRange::new(
-            ((frame_size - size) / 2) as i32,
-            ((frame_size + size) / 2) as i32,
-        ))
-    }
-
-    fn set_min(&mut self, min: i32) {
-        *self = match *self {
-            Self::Auto => Self::AutoBounded {
-                min: Some(min),
-                max: None,
-            },
-            Self::AutoBounded { max, .. } => Self::AutoBounded {
-                min: Some(min),
-                max,
-            },
-            Self::Fixed(range) => Self::Fixed(range.with_min(min)),
-        };
-    }
-
-    fn set_max(&mut self, max: i32) {
-        *self = match *self {
-            Self::Auto => Self::AutoBounded {
-                min: None,
-                max: Some(max),
-            },
-            Self::AutoBounded { min, .. } => Self::AutoBounded {
-                min,
-                max: Some(max),
-            },
-            Self::Fixed(range) => Self::Fixed(range.with_max(max)),
-        };
-    }
-
-    pub(crate) fn resolve(self, automatic: AxisRange) -> AxisRange {
-        match self {
-            Self::Auto => automatic,
-            Self::AutoBounded { min, max } => {
-                AxisRange::new(min.unwrap_or(automatic.min), max.unwrap_or(automatic.max))
-            }
-            Self::Fixed(range) => range,
-        }
-    }
-
-    pub(crate) fn is_terminal_dependent(self) -> bool {
-        matches!(self, Self::Auto | Self::AutoBounded { .. })
-    }
-
-    fn known_range(self) -> Option<AxisRange> {
-        match self {
-            Self::AutoBounded {
-                min: Some(min),
-                max: Some(max),
-            } => Some(AxisRange::new(min, max)),
-            Self::Fixed(range) => Some(range),
-            Self::Auto | Self::AutoBounded { .. } => None,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FrameLimit(NonZeroU32);
@@ -138,7 +30,7 @@ pub(crate) struct Config {
     pub(crate) delay: Duration,
     pub(crate) benchmark: bool,
     pub(crate) truecolor: bool,
-    pub(crate) crop: CropBounds,
+    pub(crate) crop: Crop,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -233,13 +125,13 @@ impl Default for Config {
             delay: Duration::from_millis(90),
             benchmark: false,
             truecolor: false,
-            crop: CropBounds::default(),
+            crop: Crop::default(),
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum OptionId {
+enum Flag {
     NoClear,
     NoTitle,
     Intro,
@@ -250,6 +142,10 @@ enum OptionId {
     Help,
     Version,
     NoCounter,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ValueOption {
     Delay,
     Frames,
     MinRows,
@@ -260,168 +156,159 @@ enum OptionId {
     Height,
 }
 
+/// Flags and options with a value are applied in different places. Being two
+/// types, neither can gain an option that is parsed but never applied: that
+/// does not compile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum OptionArity {
-    Flag,
-    Value,
+enum OptionKind {
+    Flag(Flag),
+    Value {
+        option: ValueOption,
+        name: &'static str,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct OptionSpec {
-    id: OptionId,
+    kind: OptionKind,
     short: char,
     long: &'static str,
-    arity: OptionArity,
-    value_name: Option<&'static str>,
     description: &'static str,
 }
 
 impl OptionSpec {
-    const fn flag(
-        id: OptionId,
-        short: char,
-        long: &'static str,
-        description: &'static str,
-    ) -> Self {
+    const fn flag(flag: Flag, short: char, long: &'static str, description: &'static str) -> Self {
         Self {
-            id,
+            kind: OptionKind::Flag(flag),
             short,
             long,
-            arity: OptionArity::Flag,
-            value_name: None,
             description,
         }
     }
 
     const fn value(
-        id: OptionId,
+        option: ValueOption,
         short: char,
         long: &'static str,
-        value_name: &'static str,
+        name: &'static str,
         description: &'static str,
     ) -> Self {
         Self {
-            id,
+            kind: OptionKind::Value { option, name },
             short,
             long,
-            arity: OptionArity::Value,
-            value_name: Some(value_name),
             description,
         }
-    }
-
-    const fn takes_value(self) -> bool {
-        matches!(self.arity, OptionArity::Value)
     }
 }
 
 const OPTION_SPECS: &[OptionSpec] = &[
     OptionSpec::flag(
-        OptionId::Intro,
+        Flag::Intro,
         'i',
         "intro",
         "Show the introduction / about information at startup.",
     ),
     OptionSpec::flag(
-        OptionId::SkipIntro,
+        Flag::SkipIntro,
         'I',
         "skip-intro",
         "Skip the introduction in telnet mode.",
     ),
     OptionSpec::flag(
-        OptionId::Telnet,
+        Flag::Telnet,
         't',
         "telnet",
         "Speak telnet over stdin/stdout; does not open a port.",
     ),
     OptionSpec::flag(
-        OptionId::TrueColor,
+        Flag::TrueColor,
         'T',
         "truecolor",
         "Enable 24-bit TrueColor mode (high-definition rendering).",
     ),
     OptionSpec::flag(
-        OptionId::NoCounter,
+        Flag::NoCounter,
         'n',
         "no-counter",
         "Do not display the timer.",
     ),
     OptionSpec::flag(
-        OptionId::NoTitle,
+        Flag::NoTitle,
         's',
         "no-title",
         "Do not set the titlebar text.",
     ),
     OptionSpec::flag(
-        OptionId::NoClear,
+        Flag::NoClear,
         'e',
         "no-clear",
         "Do not clear the display between frames.",
     ),
     OptionSpec::flag(
-        OptionId::Benchmark,
+        Flag::Benchmark,
         'b',
         "benchmark",
         "Run in benchmark mode (0ms delay). Warning: high CPU usage.",
     ),
-    OptionSpec::flag(OptionId::Help, 'h', "help", "Show this help message."),
+    OptionSpec::flag(Flag::Help, 'h', "help", "Show this help message."),
     OptionSpec::flag(
-        OptionId::Version,
+        Flag::Version,
         'V',
         "version",
         "Show version information and exit.",
     ),
     OptionSpec::value(
-        OptionId::Delay,
+        ValueOption::Delay,
         'd',
         "delay",
         "ms",
         "Delay image rendering by anywhere between 10ms and 1000ms.",
     ),
     OptionSpec::value(
-        OptionId::Frames,
+        ValueOption::Frames,
         'f',
         "frames",
         "frames",
         "Display the requested positive number of frames, then quit.",
     ),
     OptionSpec::value(
-        OptionId::MinRows,
+        ValueOption::MinRows,
         'r',
         "min-rows",
         "row",
         "Crop the animation from the top.",
     ),
     OptionSpec::value(
-        OptionId::MaxRows,
+        ValueOption::MaxRows,
         'R',
         "max-rows",
         "row",
         "Crop the animation from the bottom.",
     ),
     OptionSpec::value(
-        OptionId::MinCols,
+        ValueOption::MinCols,
         'c',
         "min-cols",
         "col",
         "Crop the animation from the left.",
     ),
     OptionSpec::value(
-        OptionId::MaxCols,
+        ValueOption::MaxCols,
         'C',
         "max-cols",
         "col",
         "Crop the animation from the right.",
     ),
     OptionSpec::value(
-        OptionId::Width,
+        ValueOption::Width,
         'W',
         "width",
         "width",
         "Crop the animation to the given width.",
     ),
     OptionSpec::value(
-        OptionId::Height,
+        ValueOption::Height,
         'H',
         "height",
         "height",
@@ -468,24 +355,30 @@ pub(crate) fn parse_args(args: &[String]) -> Result<CliAction, CliError> {
                 });
             };
 
-            let option = format!("--{name}");
-            if spec.takes_value() {
-                let value = match value {
-                    Some(value) => value,
-                    None => {
-                        i += 1;
-                        args.get(i).cloned().ok_or_else(|| CliError::MissingValue {
-                            option: option.clone(),
-                        })?
-                    }
-                };
-                apply_value_option(&mut config, spec, &option, &value)?;
-            } else {
-                if let Some(value) = value {
-                    return Err(CliError::UnexpectedValue { option, value });
+            let spelled = format!("--{name}");
+            match spec.kind {
+                OptionKind::Value { option, .. } => {
+                    let value = match value {
+                        Some(value) => value,
+                        None => {
+                            i += 1;
+                            args.get(i).cloned().ok_or_else(|| CliError::MissingValue {
+                                option: spelled.clone(),
+                            })?
+                        }
+                    };
+                    apply_value_option(&mut config, option, &spelled, &value)?;
                 }
-                if let Some(action) = apply_flag(&mut config, spec, &option, &program)? {
-                    return Ok(action);
+                OptionKind::Flag(flag) => {
+                    if let Some(value) = value {
+                        return Err(CliError::UnexpectedValue {
+                            option: spelled,
+                            value,
+                        });
+                    }
+                    if let Some(action) = apply_flag(&mut config, flag, &program) {
+                        return Ok(action);
+                    }
                 }
             }
         } else if arg.starts_with('-') && arg.len() > 1 {
@@ -499,22 +392,26 @@ pub(crate) fn parse_args(args: &[String]) -> Result<CliAction, CliError> {
                     });
                 };
 
-                if spec.takes_value() {
-                    let option = format!("-{opt}");
-                    let attached = cluster.as_str();
-                    let value = if attached.is_empty() {
-                        i += 1;
-                        args.get(i).cloned().ok_or_else(|| CliError::MissingValue {
-                            option: option.clone(),
-                        })?
-                    } else {
-                        attached.to_string()
-                    };
-                    apply_value_option(&mut config, spec, &option, &value)?;
-                    break;
-                }
-                if let Some(action) = apply_flag(&mut config, spec, &format!("-{opt}"), &program)? {
-                    return Ok(action);
+                match spec.kind {
+                    OptionKind::Value { option, .. } => {
+                        let spelled = format!("-{opt}");
+                        let attached = cluster.as_str();
+                        let value = if attached.is_empty() {
+                            i += 1;
+                            args.get(i).cloned().ok_or_else(|| CliError::MissingValue {
+                                option: spelled.clone(),
+                            })?
+                        } else {
+                            attached.to_string()
+                        };
+                        apply_value_option(&mut config, option, &spelled, &value)?;
+                        break;
+                    }
+                    OptionKind::Flag(flag) => {
+                        if let Some(action) = apply_flag(&mut config, flag, &program) {
+                            return Ok(action);
+                        }
+                    }
                 }
             }
         } else {
@@ -526,58 +423,42 @@ pub(crate) fn parse_args(args: &[String]) -> Result<CliAction, CliError> {
         i += 1;
     }
 
-    validate_crop_bounds(config.crop)?;
+    validate_axis_crop("row", config.crop.rows)?;
+    validate_axis_crop("column", config.crop.cols)?;
     Ok(CliAction::Run(config))
 }
 
-fn validate_crop_bounds(crop: CropBounds) -> Result<(), CliError> {
-    validate_axis_crop("row", crop.rows)?;
-    validate_axis_crop("column", crop.cols)
-}
-
 fn validate_axis_crop(axis: &'static str, crop: AxisCrop) -> Result<(), CliError> {
-    if let Some(range) = crop.known_range() {
-        if range.min >= range.max {
-            return Err(CliError::InvalidCropRange {
-                axis,
-                min: range.min,
-                max: range.max,
-            });
-        }
+    match crop.known_range() {
+        Some(range) if range.is_empty() => Err(CliError::InvalidCropRange {
+            axis,
+            min: range.start,
+            max: range.end,
+        }),
+        _ => Ok(()),
     }
-
-    Ok(())
 }
 
-fn apply_flag(
-    config: &mut Config,
-    spec: OptionSpec,
-    option: &str,
-    program: &str,
-) -> Result<Option<CliAction>, CliError> {
-    match spec.id {
-        OptionId::NoClear => config.clear_screen = false,
-        OptionId::NoTitle => config.set_title = false,
-        OptionId::Intro => config.show_intro = true,
-        OptionId::SkipIntro => config.skip_intro = true,
-        OptionId::Telnet => config.telnet = true,
-        OptionId::Benchmark => config.benchmark = true,
-        OptionId::TrueColor => config.truecolor = true,
-        OptionId::Help => {
-            return Ok(Some(CliAction::Help {
+/// Applies a flag, or returns the action it asks for instead of a run.
+fn apply_flag(config: &mut Config, flag: Flag, program: &str) -> Option<CliAction> {
+    match flag {
+        Flag::NoClear => config.clear_screen = false,
+        Flag::NoTitle => config.set_title = false,
+        Flag::Intro => config.show_intro = true,
+        Flag::SkipIntro => config.skip_intro = true,
+        Flag::Telnet => config.telnet = true,
+        Flag::Benchmark => config.benchmark = true,
+        Flag::TrueColor => config.truecolor = true,
+        Flag::NoCounter => config.show_counter = false,
+        Flag::Help => {
+            return Some(CliAction::Help {
                 program: program.to_string(),
-            }));
-        }
-        OptionId::Version => return Ok(Some(CliAction::Version)),
-        OptionId::NoCounter => config.show_counter = false,
-        _ => {
-            return Err(CliError::UnknownOption {
-                option: option.to_string(),
             });
         }
+        Flag::Version => return Some(CliAction::Version),
     }
 
-    Ok(None)
+    None
 }
 
 /// Safety bounds on the geometric crop options. The limits are
@@ -602,56 +483,51 @@ fn bounded(option: &str, value: i32, min: i32, max: i32) -> Result<i32, CliError
 
 fn apply_value_option(
     config: &mut Config,
-    spec: OptionSpec,
-    option: &str,
+    option: ValueOption,
+    spelled: &str,
     value: &str,
 ) -> Result<(), CliError> {
     let parsed = value.parse::<i32>().map_err(|_| CliError::InvalidValue {
-        option: option.to_string(),
+        option: spelled.to_string(),
         value: value.to_string(),
     })?;
 
-    match spec.id {
-        OptionId::Delay => {
-            config.delay = Duration::from_millis(bounded(option, parsed, 10, 1000)? as u64);
+    match option {
+        ValueOption::Delay => {
+            config.delay = Duration::from_millis(bounded(spelled, parsed, 10, 1000)? as u64);
         }
-        OptionId::Frames => {
+        ValueOption::Frames => {
             if parsed <= 0 {
                 return Err(CliError::NonPositiveValue {
-                    option: option.to_string(),
+                    option: spelled.to_string(),
                     value: parsed,
                 });
             }
             config.frame_limit = FrameLimit::new(parsed as u32);
         }
-        OptionId::MinRows => {
-            let offset = bounded(option, parsed, -CROP_OFFSET_LIMIT, CROP_OFFSET_LIMIT)?;
-            config.crop.rows.set_min(offset);
+        ValueOption::MinRows => {
+            let offset = bounded(spelled, parsed, -CROP_OFFSET_LIMIT, CROP_OFFSET_LIMIT)?;
+            config.crop.rows.min = Some(offset);
         }
-        OptionId::MaxRows => {
-            let offset = bounded(option, parsed, -CROP_OFFSET_LIMIT, CROP_OFFSET_LIMIT)?;
-            config.crop.rows.set_max(offset);
+        ValueOption::MaxRows => {
+            let offset = bounded(spelled, parsed, -CROP_OFFSET_LIMIT, CROP_OFFSET_LIMIT)?;
+            config.crop.rows.max = Some(offset);
         }
-        OptionId::MinCols => {
-            let offset = bounded(option, parsed, -CROP_OFFSET_LIMIT, CROP_OFFSET_LIMIT)?;
-            config.crop.cols.set_min(offset);
+        ValueOption::MinCols => {
+            let offset = bounded(spelled, parsed, -CROP_OFFSET_LIMIT, CROP_OFFSET_LIMIT)?;
+            config.crop.cols.min = Some(offset);
         }
-        OptionId::MaxCols => {
-            let offset = bounded(option, parsed, -CROP_OFFSET_LIMIT, CROP_OFFSET_LIMIT)?;
-            config.crop.cols.set_max(offset);
+        ValueOption::MaxCols => {
+            let offset = bounded(spelled, parsed, -CROP_OFFSET_LIMIT, CROP_OFFSET_LIMIT)?;
+            config.crop.cols.max = Some(offset);
         }
-        OptionId::Width => {
-            let size = bounded(option, parsed, 1, CROP_SIZE_LIMIT)?;
-            config.crop.cols = AxisCrop::centered(FRAME_WIDTH as i32, size);
+        ValueOption::Width => {
+            let size = bounded(spelled, parsed, 1, CROP_SIZE_LIMIT)?;
+            config.crop.cols = AxisCrop::centered(FRAME_WIDTH, size);
         }
-        OptionId::Height => {
-            let size = bounded(option, parsed, 1, CROP_SIZE_LIMIT)?;
-            config.crop.rows = AxisCrop::centered(FRAME_HEIGHT as i32, size);
-        }
-        _ => {
-            return Err(CliError::UnknownOption {
-                option: option.to_string(),
-            });
+        ValueOption::Height => {
+            let size = bounded(spelled, parsed, 1, CROP_SIZE_LIMIT)?;
+            config.crop.rows = AxisCrop::centered(FRAME_HEIGHT, size);
         }
     }
 
@@ -667,9 +543,9 @@ fn usage_text_with_style(program: &str, styled: bool) -> String {
     let mut usage = format!("Terminal Nyancat\n\nusage: {program} [options]\n\n");
 
     for spec in OPTION_SPECS {
-        let option = match spec.value_name {
-            Some(value_name) => format!("-{}, --{} <{}>", spec.short, spec.long, value_name),
-            None => format!("-{}, --{}", spec.short, spec.long),
+        let option = match spec.kind {
+            OptionKind::Value { name, .. } => format!("-{}, --{} <{name}>", spec.short, spec.long),
+            OptionKind::Flag(_) => format!("-{}, --{}", spec.short, spec.long),
         };
         if styled {
             usage.push_str(&format!(
@@ -707,23 +583,20 @@ fn write_stdout(text: &str) -> Result<(), EarlyEnd> {
 mod tests {
     use super::*;
 
-    fn value_spec(short: char) -> OptionSpec {
-        option_by_short(short).unwrap()
+    fn value_option(short: char) -> ValueOption {
+        match option_by_short(short).unwrap().kind {
+            OptionKind::Value { option, .. } => option,
+            OptionKind::Flag(flag) => panic!("{flag:?} takes no value"),
+        }
     }
 
     #[test]
     fn width_and_height_options_center_crop() {
         let mut config = Config::default();
-        apply_value_option(&mut config, value_spec('W'), "-W", "40").unwrap();
-        apply_value_option(&mut config, value_spec('H'), "-H", "24").unwrap();
-        assert_eq!(
-            config.crop.cols.resolve(AxisRange::new(0, 0)).as_pair(),
-            (12, 52)
-        );
-        assert_eq!(
-            config.crop.rows.resolve(AxisRange::new(0, 0)).as_pair(),
-            (20, 44)
-        );
+        apply_value_option(&mut config, value_option('W'), "-W", "40").unwrap();
+        apply_value_option(&mut config, value_option('H'), "-H", "24").unwrap();
+        assert_eq!(config.crop.cols.known_range(), Some(12..52));
+        assert_eq!(config.crop.rows.known_range(), Some(20..44));
     }
 
     #[test]
@@ -732,7 +605,7 @@ mod tests {
 
         // Sizes must be positive and within the safety cap.
         assert_eq!(
-            apply_value_option(&mut config, value_spec('W'), "-W", "0"),
+            apply_value_option(&mut config, value_option('W'), "-W", "0"),
             Err(CliError::ValueOutOfRange {
                 option: "-W".to_string(),
                 value: 0,
@@ -741,7 +614,7 @@ mod tests {
             })
         );
         assert_eq!(
-            apply_value_option(&mut config, value_spec('W'), "-W", "10001"),
+            apply_value_option(&mut config, value_option('W'), "-W", "10001"),
             Err(CliError::ValueOutOfRange {
                 option: "-W".to_string(),
                 value: 10_001,
@@ -749,9 +622,9 @@ mod tests {
                 max: 10_000,
             })
         );
-        // i32::MIN previously overflowed AxisCrop::centered.
+        // i32::MIN previously overflowed the centring arithmetic.
         assert_eq!(
-            apply_value_option(&mut config, value_spec('H'), "-H", "-2147483648"),
+            apply_value_option(&mut config, value_option('H'), "-H", "-2147483648"),
             Err(CliError::ValueOutOfRange {
                 option: "-H".to_string(),
                 value: -2147483648,
@@ -762,7 +635,7 @@ mod tests {
         // Offsets may be negative but are still bounded; i32::MIN previously
         // overflowed the rainbow-tail negation in the render path.
         assert_eq!(
-            apply_value_option(&mut config, value_spec('c'), "-c", "-2147483648"),
+            apply_value_option(&mut config, value_option('c'), "-c", "-2147483648"),
             Err(CliError::ValueOutOfRange {
                 option: "-c".to_string(),
                 value: -2147483648,
@@ -772,8 +645,8 @@ mod tests {
         );
 
         // Representative in-range values are accepted.
-        assert!(apply_value_option(&mut config, value_spec('W'), "-W", "10000").is_ok());
-        assert!(apply_value_option(&mut config, value_spec('c'), "-c", "-10000").is_ok());
+        assert!(apply_value_option(&mut config, value_option('W'), "-W", "10000").is_ok());
+        assert!(apply_value_option(&mut config, value_option('c'), "-c", "-10000").is_ok());
     }
 
     #[test]
@@ -782,8 +655,11 @@ mod tests {
 
         assert_eq!(frames.short, 'f');
         assert_eq!(option_by_short('f'), Some(frames));
-        assert!(frames.takes_value());
-        assert!(!option_by_long("telnet").unwrap().takes_value());
+        assert!(matches!(frames.kind, OptionKind::Value { .. }));
+        assert_eq!(
+            option_by_long("telnet").unwrap().kind,
+            OptionKind::Flag(Flag::Telnet)
+        );
         assert_eq!(option_by_long("wat"), None);
         assert_eq!(option_by_short('?'), None);
     }
@@ -805,8 +681,8 @@ mod tests {
         for spec in OPTION_SPECS {
             assert!(usage.contains(&format!("-{}, --{}", spec.short, spec.long)));
             assert!(usage.contains(spec.description));
-            if let Some(value_name) = spec.value_name {
-                assert!(usage.contains(&format!("<{value_name}>")));
+            if let OptionKind::Value { name, .. } = spec.kind {
+                assert!(usage.contains(&format!("<{name}>")));
             }
         }
     }
@@ -861,42 +737,16 @@ mod tests {
     }
 
     #[test]
-    fn default_crop_is_automatic() {
-        let config = Config::default();
-
-        assert_eq!(config.crop.cols, AxisCrop::Auto);
-        assert_eq!(config.crop.rows, AxisCrop::Auto);
-        assert_eq!(
-            config.crop.cols.resolve(AxisRange::new(12, 52)).as_pair(),
-            (12, 52)
-        );
-        assert!(config.crop.cols.is_terminal_dependent());
-        assert!(config.crop.rows.is_terminal_dependent());
-    }
-
-    #[test]
-    fn min_and_max_options_bound_automatic_crop() {
+    fn crop_options_set_one_edge_each() {
         let mut config = Config::default();
-        apply_value_option(&mut config, value_spec('r'), "-r", "20").unwrap();
-        apply_value_option(&mut config, value_spec('C'), "-C", "60").unwrap();
+        assert_eq!(config.crop, Crop::default());
 
-        assert_eq!(
-            config.crop.rows.resolve(AxisRange::new(10, 40)).as_pair(),
-            (20, 40)
-        );
-        assert_eq!(
-            config.crop.cols.resolve(AxisRange::new(12, 52)).as_pair(),
-            (12, 60)
-        );
-        assert!(config.crop.rows.is_terminal_dependent());
-        assert!(config.crop.cols.is_terminal_dependent());
+        for (short, value) in [('r', "20"), ('R', "30"), ('c', "-5"), ('C', "60")] {
+            apply_value_option(&mut config, value_option(short), "", value).unwrap();
+        }
 
-        apply_value_option(&mut config, value_spec('R'), "-R", "30").unwrap();
-
-        assert_eq!(
-            config.crop.rows.resolve(AxisRange::new(10, 40)).as_pair(),
-            (20, 30)
-        );
+        assert_eq!(config.crop.rows.known_range(), Some(20..30));
+        assert_eq!(config.crop.cols.known_range(), Some(-5..60));
     }
 
     #[test]
@@ -924,14 +774,8 @@ mod tests {
         assert_eq!(config.delay, Duration::from_millis(120));
         assert_eq!(config.frame_limit.map(FrameLimit::get), Some(3));
         assert!(config.skip_intro);
-        assert_eq!(
-            config.crop.cols.resolve(AxisRange::new(0, 0)).as_pair(),
-            (12, 52)
-        );
-        assert_eq!(
-            config.crop.rows.resolve(AxisRange::new(0, 0)).as_pair(),
-            (20, 44)
-        );
+        assert_eq!(config.crop.cols.known_range(), Some(12..52));
+        assert_eq!(config.crop.rows.known_range(), Some(20..44));
     }
 
     #[test]
@@ -969,7 +813,7 @@ mod tests {
     #[test]
     fn invalid_delay_is_reported() {
         let mut config = Config::default();
-        let delay = value_spec('d');
+        let delay = value_option('d');
 
         assert_eq!(
             apply_value_option(&mut config, delay, "-d", "9"),

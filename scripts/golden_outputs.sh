@@ -23,15 +23,20 @@ case $exec_start in
 esac
 
 # Local runs get a fixed terminal type. Telnet runs get a client that says
-# nothing and has already closed its side, whatever stdin this script has.
+# nothing but stays, whatever stdin this script has: a named pipe that is open
+# for writing as well never ends.
 on_xterm() {
     env NO_COLOR= TERM=xterm-256color "$BIN" "$@"
 }
 for_silent_client() {
-    : | "$BIN" "$@"
+    "$BIN" "$@" <> "$silence"
 }
 
 mkdir -p "$OUT"
+silence_dir=$(mktemp -d "${TMPDIR:-/tmp}/nyancat-silent-client.XXXXXX")
+trap 'rm -rf "$silence_dir"' EXIT HUP INT TERM
+silence="$silence_dir/silence"
+mkfifo "$silence"
 
 # What users see: title, screen entry, intro, counter and restore included.
 on_xterm --frames 1 > "$OUT/default.out"

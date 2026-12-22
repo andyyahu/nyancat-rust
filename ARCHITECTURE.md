@@ -8,12 +8,12 @@ Twelve pictures in a loop, shown on time, on a terminal that is borrowed and han
 
 - **The cat** is always the same twelve pictures. They do not change while it runs, so working out once what differs from each to the next is enough, and only that needs to travel.
 - **The clock** decides which picture shows. A program that has fallen behind jumps to the right picture instead of playing the ones it missed, so delays never add up.
-- **The terminal** is borrowed, and only what can be returned may be borrowed. A local and a telnet session are the same thing; they differ only in which screen can be returned, and in how the size and the wish to leave arrive.
+- **The terminal** is borrowed, and only what can be returned may be borrowed. A local and a telnet session are the same thing; they differ only in what can be returned, and in how the size and the wish to leave arrive.
 
 Three things the original does stay, because they are right and not because they are original:
 
 - **A disturbed picture heals by itself.** When other output lands on the screen, the animation is whole again within one loop, without anyone asking for it.
-- **A telnet session stays out of the alternate screen.** A client that hangs up can no longer be sent anything, so that screen is something the server cannot be sure to return.
+- **A telnet session stays out of the alternate screen.** A client that hangs up can no longer be sent anything, so that screen is something the server cannot be sure to return. The same holds for the cursor and the title, which the original does take.
 - **"You have nyaned for ... seconds!"** is not one of the twelve pictures, but it is part of the joke. It only travels when the number changes.
 
 ## Yardstick
@@ -44,7 +44,8 @@ Upstream is where the cat came from. It is not a reference for behavior here. A 
 | Module | Ownership |
 | :--- | :--- |
 | `animation.rs` | Raw frame data, frame dimensions, `FrameSymbol`, and frame symbol accessors. |
-| `cli.rs` | `Config`, crop option types, CLI actions, CLI errors, and option parsing. |
+| `cli.rs` | `Config`, CLI actions, CLI errors, and option parsing. |
+| `crop.rs` | Which part of the animation is shown: what the user asked for, and how the rest follows from the terminal. |
 | `terminal.rs` | Positive terminal size type, terminal size detection adapter, and terminal type classification. |
 | `telnet.rs` | Telnet parser, negotiation state, byte-source abstraction, negotiated terminal metadata, and mid-session input draining (`SessionInput`). |
 | `render.rs` | Render orchestration, `RenderState`, turning pictures and changes into escape sequences (`Renderer`), the counter, and intro output. |
@@ -78,7 +79,7 @@ CLI arguments become `cli::Config`. `main.rs` combines `Config`, terminal metada
 `Reel` draws in one of two ways:
 
 - **An update** is the normal case. The twelve steps from each picture to the next are worked out once for a size and palette, on the first tick after a complete picture, and replayed from then on. If ticks were skipped, the changes across them are worked out on the spot, so a slow client is sent less, not more. Every update also redraws one row in twelve in full, changed or not: other programs can write to the terminal and it does not tell us, so the only repair is to send everything again within a loop. Spreading that over the loop keeps the frames alike in size; one complete picture per loop would cost the same on average and arrive in one burst. The cursor is left in the top left corner, where typed characters the terminal echoes do little harm and Enter cannot scroll the picture.
-- **A complete picture** is drawn first, after a resize, and after a stall of a whole loop. It is also the only way when cells cannot be addressed one by one: with `--no-clear`, where the picture starts wherever the cursor was, and when a crop does not fit the terminal.
+- **A complete picture** is drawn first, after a resize, and after a stall of a whole loop. It is also the only way when cells cannot be addressed one by one: with `--no-clear`, where the picture starts wherever the cursor was, and when a crop that goes into a pipe is larger than the 80x24 assumed behind it.
 
 Whatever was sent, the screen has to end up as a complete picture would have left it. The tests in `render/reel.rs` compare the two after every update.
 
@@ -86,17 +87,21 @@ Frame data remains private to `animation.rs`. Rendering obtains an in-frame row 
 
 Block-mode rows end with `\x1b[K` (erase-to-line-end). Cells are two columns wide, so an odd terminal width leaves a one-column gap on the right that the counter's `\x1b[J` would otherwise fill only on the last row, producing a one-cell protrusion at the bottom-right corner. The fill is visually a no-op at even widths and is left out of ASCII modes, which have no background to fill.
 
-Terminal dimensions enter the core as `terminal::TerminalSize`, which stores non-zero `u16` values capped at 10000 columns/rows and exposes signed accessors for crop arithmetic. Local dimensions are queried from stdout, the actual render destination. Untrusted telnet NAWS reports have a stricter boundary of 512 columns, 256 rows, and a 65,536-cell viewport area; larger updates are ignored before they can expand per-frame work or the reusable output buffer.
+Terminal dimensions enter the core as `terminal::TerminalSize`, which stores non-zero `u16` values capped at 10000 columns/rows and exposes signed accessors for crop arithmetic. Local dimensions are queried from stdout, the actual render destination. Untrusted telnet NAWS reports have a stricter boundary of 512 columns, 256 rows, and a 65,536-cell viewport area. A larger window is drawn on as far as that goes, and the sky fills the rest.
 
-`terminal::detect_terminal_type` matches substrings of `TERM` in order, so a name that contains another one comes first (`rxvt-256color` before `rxvt`). The generic `256color` check comes last: it catches names no earlier entry claims, such as `screen-256color` and `tmux-256color`, without overriding an explicit one.
+`terminal::detect_terminal_type` goes by the name in `TERM`, and the order of its checks matters: `256color` anywhere in a name counts for more than the name around it. The list of terminals with a name of their own is short on purpose. Locally a new one is recognized by `COLORTERM`, which every terminal with 24-bit color sets; the list is for telnet and `ssh`, which only pass `TERM` on. Neither selects 24-bit color, which costs about 30% more bytes for nearly the same picture and is garbled by an older `screen` in between; that is what `--truecolor` is for.
 
 CLI option metadata lives in `cli::OPTION_SPECS`. Parsing, value arity, and generated `--help` output all use that table so public option drift is caught in one module.
 
-The geometric crop options (`--min-rows`, `--max-rows`, `--min-cols`, `--max-cols`, `--width`, `--height`) are range-checked at the CLI boundary: sizes to `1..=10000` and offsets to `-10000..=10000`. The limits sit far beyond any real terminal, so they do not affect normal use, but they stop extreme values from overflowing crop arithmetic — both the centered-range computation in `cli.rs` and the rainbow-tail negation in the render path — and from forcing multi-billion-iteration render loops. As a result the render core only ever receives crop values that are already known to be sane, consistent with the goal of validating untrusted input at the boundary rather than in the hot path.
+The geometric crop options (`--min-rows`, `--max-rows`, `--min-cols`, `--max-cols`, `--width`, `--height`) are range-checked at the CLI boundary: sizes to `1..=10000` and offsets to `-10000..=10000`. The limits sit far beyond any real terminal and keep extreme values from overflowing the arithmetic in `crop.rs` and `render/picture.rs`.
+
+What a crop comes to depends on the terminal, so it is settled where the size is known: `RenderState::new`, at the start and after every resize. The range it holds always fits the terminal. A picture that does not would wrap or scroll on every frame, and it is the terminal that bounds the work and the memory of a frame, not a limit of ours. A `Canvas::Endless`, a pipe or a file, has no edges. It gets what was asked for, and a crop of 10,000 by 10,000 cells takes the 200 MB it is large.
+
+A crop can also leave nothing. If the user's own numbers contradict each other, the CLI says so. If it takes the terminal's size to tell, `main.rs` reports it before the terminal is touched. Later it is no error: a window that was made too small shows an empty picture until it grows again. The same goes for a telnet client from the start, because it chose the size and must not be able to make the service fail.
 
 ## Runtime And Signals
 
-`Loan` says what a session borrows and has both sequences, the one that takes it and the one that hands it back, so a mode cannot be added to one and forgotten in the other. `TerminalSession::enter` sends the first; a session that exists is a terminal on loan. Normal execution and unwinding panics hand it back when the session is dropped. Signal paths cannot rely on unwinding, so they do the same with raw async-signal-safe output. `SIGHUP`, `SIGINT`, `SIGQUIT`, and `SIGTERM` all restore first and are then re-raised with their default action, so callers observe the conventional signal status.
+`Loan` says what a session borrows and has both sequences, the one that takes it and the one that hands it back, so a mode cannot be added to one and forgotten in the other. `TerminalSession::enter` sends the first; a session that exists is a terminal on loan. Normal execution hands it back when the session is dropped. Signal paths cannot rely on that, so they do the same with raw async-signal-safe output. A panic takes that way too, before its message is printed, which would otherwise vanish with the alternate screen. `SIGHUP`, `SIGINT`, `SIGQUIT`, and `SIGTERM` all restore first and are then re-raised with their default action, so callers observe the conventional signal status.
 
 `SIGPIPE` has no handler. Rust's runtime ignores it, so a closed pipe is a write error like any other and takes the same way out: the run ends, `TerminalSession` restores, and `main.rs` picks the exit status. A handler would end the process from inside a write and compete with that decision.
 
@@ -107,8 +112,8 @@ The signal-path restore write is bounded. The handler waits at most one second f
 Which screen a session borrows depends on whether it can be returned:
 
 - **Local:** the alternate screen, with the cursor hidden. The user's own screen comes back with everything on it.
-- **Telnet:** the screen in use, wiped, with the cursor hidden. Leaving wipes it again. A client that hangs up instead keeps the last picture, a hidden cursor and the title, on a screen where their shell goes on. The alternate screen would keep them until a `reset`. Every telnet frame also ends with the colors reset, because it may be the last one to arrive.
-- **`--no-clear`:** none. The picture is drawn at the cursor, which stays visible.
+- **Telnet:** nothing. The screen in use is wiped, before and after, and that is all: the cursor stays visible, in the top left corner while it plays, and the title stays the client's own. A client that hangs up keeps the last picture on a terminal that works as before. Every telnet frame also ends with the colors reset, because it may be the last one to arrive.
+- **`--no-clear`:** none. The picture is drawn at the cursor, which stays visible. Before the first one the screen scrolls as far as a picture is high, so that the place it starts at can be saved and later pictures do not scroll any more. After a resize or `fg` that is done again.
 
 The window title is saved on the terminal's own stack before it is set (`\x1b[22;0t`, `\x1b[23;0t` on return). Terminals without that stack keep the new title until something sets another, which most shell prompts do. The window name in `screen` and `tmux` (`\x1bk`) is not touched: nothing can save it, and a terminal that does not know the sequence prints the text onto the user's screen.
 
@@ -121,10 +126,12 @@ Telnet support is intentionally synchronous:
 - `TelnetParser` converts bytes into typed parser events.
 - `TelnetNegotiation` handles typed command / option state transitions and output bytes.
 - `ByteSource` lets tests drive negotiation with scripted input.
-- `TimeoutReader` is the production stdin/poll source.
+- `TimeoutReader` is the production stdin/poll source. It tells a client that says nothing, which gets the defaults, from one that hung up, which ends the session on the spot.
 - Negotiation parses through a `SessionInput` and returns it with the terminal metadata (`TelnetSession`). Bytes the reader had already fetched when negotiation ended are fed through it first, so a window-size update that arrives with the handshake sizes the very first frame and a command split across the end of negotiation is still framed correctly.
 - `SessionInput` drains client bytes between frames after negotiation: bounded mid-session NAWS updates reflow the animation (with the same one-shot screen clear as a local resize), EOF ends the session cleanly, and genuine poll/read failures propagate as I/O errors. Reads are capped per frame so a flooding client cannot starve rendering.
-- `SessionInput` also lets the user leave from the keyboard: `q`, `Q`, Ctrl-C (sent as a plain `0x03` byte by a client in character mode) or a telnet Interrupt Process command ends the run like a reached frame limit, so the terminal is restored before the connection closes. Only plain data bytes count as keys; the same values inside commands, options, and subnegotiation payloads do not. A key seen during negotiation is remembered and acted on at the first drain, which also means a key pressed during the intro takes effect once the countdown ends. This exit exists because it is the only one the server can clean up after: when the user closes the connection in their own client (`^]quit`), the restore sequence cannot be delivered.
+- `SessionInput` also lets the user leave from the keyboard: `q`, `Q`, Ctrl-C (sent as a plain `0x03` byte by a client in character mode) or a telnet Interrupt Process command ends the run like a reached frame limit, so the screen is cleared before the connection closes. Only plain data bytes count as keys; the same values inside commands, options, and subnegotiation payloads do not. A key seen during negotiation is remembered and acted on at the first drain, which also means a key pressed during the intro takes effect once the countdown ends. This exit exists because it is the only one the server can clean up after: when the user closes the connection in their own client (`^]quit`), the last picture stays on their screen.
+
+The size of the client's window can change at any time, but its terminal type is only taken during negotiation. A client whose first answer takes more than a second gets 16 colors for the whole session. That is still the cat. Taking the type later would mean to go on negotiating between frames, and to swap the palette and the precomputed updates in the middle of a session. Waiting longer would keep every client that never answers, such as a plain `nc`, waiting as long.
 
 Writes are bounded as well. When stdout is a socket, `Output` arms a 30-second send timeout on it (`SO_SNDTIMEO`, set through std in `sys.rs`) and makes it block, in case the supervisor used it without. A client that stays connected but accepts no bytes for that long makes the pending write fail; the session then ends as a clean disconnect and frees its slot in the supervisor's connection budget instead of blocking in `write` indefinitely. `Output` remembers that and sends this client nothing more, which would only wait out the timeout again. The clock only runs while a write is waiting, so a slow client that still drains is unaffected, and any partial progress restarts it. When stdout is not a socket there is nothing to arm and writes block as before.
 

@@ -11,7 +11,7 @@ use super::frame_buffer::FrameBuffer;
 use super::picture::symbol_at;
 use super::{RenderState, Renderer};
 use crate::animation::{FrameSymbol, frame_count};
-use crate::terminal::TerminalSize;
+use crate::terminal::Canvas;
 
 pub(super) struct Reel<'a> {
     renderer: Renderer<'a>,
@@ -42,8 +42,13 @@ impl<'a> Reel<'a> {
         }
     }
 
-    pub(super) fn resize(&mut self, size: TerminalSize) {
-        self.state.update_terminal_size(size);
+    /// How many lines a picture takes, not counting the one it ends on.
+    pub(super) fn lines(&self) -> usize {
+        self.state.rows.len()
+    }
+
+    pub(super) fn resize(&mut self, canvas: Canvas) {
+        self.state = RenderState::new(self.renderer.config, self.renderer.palette, canvas);
         self.updates = None;
         self.shown = None;
     }
@@ -58,7 +63,7 @@ impl<'a> Reel<'a> {
         let frame_index = (tick % loop_length) as usize;
         let counter = Counter {
             seconds,
-            backdrop: symbol_at(frame_index, state.max_row - 1, state.max_col - 1),
+            backdrop: symbol_at(frame_index, state.rows.end - 1, state.cols.end - 1),
         };
 
         match self.shown {
@@ -83,7 +88,7 @@ impl<'a> Reel<'a> {
                 renderer.render_frame(out, state, frame_index, seconds);
             }
         }
-        if renderer.config.telnet && renderer.palette.output.is_some() {
+        if renderer.config.telnet && renderer.palette.has_color() {
             // A client can hang up after any frame. Whatever is printed on that
             // terminal next must not take on the last colour drawn.
             out.push_bytes(b"\x1b[0m");
@@ -131,7 +136,7 @@ mod tests {
     use super::*;
     use crate::cli::{CliAction, Config, parse_args};
     use crate::render::Palette;
-    use crate::terminal::TerminalType;
+    use crate::terminal::{TerminalSize, TerminalType};
 
     const PALETTES: &[TerminalType] = &[
         TerminalType::Xterm256,
@@ -161,7 +166,7 @@ mod tests {
                 size,
                 reel: Reel::new(
                     Renderer::new(config, palette),
-                    RenderState::new(config, size),
+                    RenderState::new(config, palette, Canvas::Terminal(size)),
                 ),
                 screen: blank(size),
             }
@@ -181,7 +186,7 @@ mod tests {
             out.push_frame_prefix(true);
             Renderer::new(self.config, self.palette).render_frame(
                 &mut out,
-                &RenderState::new(self.config, self.size),
+                &RenderState::new(self.config, self.palette, Canvas::Terminal(self.size)),
                 (tick % frame_count() as u64) as usize,
                 seconds(tick),
             );
@@ -216,6 +221,12 @@ mod tests {
         let cases = [
             (vec![], vec![(80, 24), (81, 25), (29, 9), (200, 70)]),
             (vec!["--telnet", "--no-counter"], vec![(80, 24)]),
+            // Larger than the terminal, on both axes and on one side.
+            (
+                vec!["--width=100", "--height=100"],
+                vec![(80, 24), (81, 25)],
+            ),
+            (vec!["--min-rows=-10", "--max-cols=70"], vec![(80, 24)]),
             // Ends inside the cat, so the last column moves and an odd terminal
             // width leaves a gap to fill.
             (vec!["--max-cols=30"], vec![(80, 24), (81, 25)]),
@@ -265,7 +276,7 @@ mod tests {
             let size = TerminalSize::new(80, 24);
             let mut reel = Reel::new(
                 Renderer::new(&config, &palette),
-                RenderState::new(&config, size),
+                RenderState::new(&config, &palette, Canvas::Terminal(size)),
             );
 
             for tick in [0, 1, 2, 4, 30] {
@@ -337,22 +348,47 @@ mod tests {
 
         session.size = TerminalSize::new(40, 10);
         session.screen = blank(session.size);
-        session.reel.resize(session.size);
+        session.reel.resize(Canvas::Terminal(session.size));
         assert!(session.draw(25).starts_with(COMPLETE));
         assert!(!session.draw(26).starts_with(COMPLETE));
         assert!(session.is_current(26));
     }
 
     #[test]
+    fn a_crop_outside_of_a_small_window_is_back_when_the_window_grows() {
+        let config = config(&["--min-rows=40"]);
+        let palette = Palette::new(TerminalType::Xterm256);
+        let mut session = Session::new(&config, &palette, TerminalSize::new(80, 24));
+        session.draw(0);
+        assert_eq!(session.reel.state.rows, 40..43);
+
+        for (tick, height, visible) in [(1, 16, false), (4, 24, true)] {
+            session.size = TerminalSize::new(80, height);
+            session.screen = blank(session.size);
+            session.reel.resize(Canvas::Terminal(session.size));
+            assert_eq!(!session.reel.state.rows.is_empty(), visible);
+            for tick in tick..tick + 3 {
+                session.draw(tick);
+                assert!(session.is_current(tick), "tick {tick}");
+            }
+        }
+    }
+
+    #[test]
     fn a_picture_that_cannot_be_addressed_is_always_complete() {
-        // Drawn wherever the cursor was, wider than the terminal, and higher.
-        for options in [&["--no-clear"], &["--width=41"], &["--height=24"]] {
+        // Drawn wherever the cursor was, or into a pipe and too large for the
+        // terminal that is assumed behind it.
+        let terminal = Canvas::Terminal(TerminalSize::new(80, 24));
+        for (options, canvas) in [
+            (&["--no-clear"], terminal),
+            (&["--width=41"], Canvas::Endless),
+            (&["--height=24"], Canvas::Endless),
+        ] {
             let config = config(options);
             let palette = Palette::new(TerminalType::Xterm256);
-            let size = TerminalSize::new(80, 24);
             let mut reel = Reel::new(
                 Renderer::new(&config, &palette),
-                RenderState::new(&config, size),
+                RenderState::new(&config, &palette, canvas),
             );
 
             for tick in 0..14 {
@@ -362,7 +398,7 @@ mod tests {
                 complete.push_frame_prefix(config.clear_screen);
                 Renderer::new(&config, &palette).render_frame(
                     &mut complete,
-                    &RenderState::new(&config, size),
+                    &RenderState::new(&config, &palette, canvas),
                     (tick % frame_count() as u64) as usize,
                     0,
                 );

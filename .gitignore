@@ -6,3 +6,4 @@ nyancat
 /.cargo/config.toml
 /.antigravitycli/
 /AGENTS.md
+/.codex

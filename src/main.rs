@@ -3,6 +3,7 @@
 
 mod animation;
 mod cli;
+mod crop;
 mod output;
 mod render;
 mod runtime;
@@ -20,7 +21,7 @@ use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 use telnet::negotiate_telnet;
-use terminal::{TerminalType, detect_terminal_type, terminal_size};
+use terminal::{Canvas, TerminalType, detect_terminal_type};
 
 fn main() -> ExitCode {
     // env::args() panics on arguments that are not valid UTF-8. No option or
@@ -85,25 +86,27 @@ fn play(mut config: Config) -> Result<Option<BenchmarkReport>, EarlyEnd> {
         config.show_intro = true;
     }
 
-    let (output, term, terminal_size, viewer) = if config.telnet {
+    let (output, canvas, viewer, mut terminal_type) = if config.telnet {
         let mut output = Output::to_telnet_client()?;
         let client = negotiate_telnet(&mut output)?;
+        let canvas = Canvas::Terminal(client.info.size.unwrap_or_default());
         (
             output,
-            client.info.term,
-            client.info.size.unwrap_or_default(),
+            canvas,
             Viewer::Telnet(client.input),
+            detect_terminal_type(client.info.term.as_deref(), None, canvas.size()),
         )
     } else {
+        let canvas = Canvas::local();
+        let [term, colorterm] = ["TERM", "COLORTERM"].map(|name| env::var(name).ok());
         (
             Output::to_terminal()?,
-            env::var("TERM").ok(),
-            terminal_size(),
+            canvas,
             Viewer::Local,
+            detect_terminal_type(term.as_deref(), colorterm.as_deref(), canvas.size()),
         )
     };
 
-    let mut terminal_type = detect_terminal_type(term.as_deref(), terminal_size);
     if config.truecolor {
         terminal_type = TerminalType::TrueColor;
     }
@@ -114,7 +117,12 @@ fn play(mut config: Config) -> Result<Option<BenchmarkReport>, EarlyEnd> {
     }
 
     let palette = Palette::new(terminal_type);
-    let state = RenderState::new(&config, terminal_size);
+    let state = RenderState::new(&config, &palette, canvas);
+    // The window of a telnet client is the client's to choose and to enlarge
+    // again. A crop that does not suit it is no failure of the service.
+    if !config.telnet {
+        state.check_crop(&RenderState::new(&Config::default(), &palette, canvas))?;
+    }
     let mut session = TerminalSession::enter(output, Loan::new(&config))?;
     run(&config, state, &palette, viewer, &mut session)
 }

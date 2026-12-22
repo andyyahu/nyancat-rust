@@ -5,14 +5,15 @@ use std::io;
 use std::time::{Duration, Instant};
 
 const IAC: u8 = 255;
+const IS: u8 = 0;
 const SEND: u8 = 1;
 const TELNET_OPTION_COUNT: usize = 256;
 
 // NAWS is controlled by the remote peer and directly affects per-frame work
-// and buffer growth. These limits are deliberately much larger than a normal
-// interactive terminal while keeping one reported viewport bounded. The area
-// budget is width * height; rendering uses roughly width / 2 * height cells,
-// so its actual cell count is lower still.
+// and buffer growth, so what one connection can ask for is bounded. The limits
+// hold a window that fills a large monitor. The area budget is width * height;
+// rendering uses roughly width / 2 * height cells, so its actual cell count is
+// lower still.
 const MAX_NAWS_WIDTH: u16 = 512;
 const MAX_NAWS_HEIGHT: u16 = 256;
 const MAX_NAWS_VIEWPORT_AREA: u32 = 65_536;
@@ -88,7 +89,8 @@ impl TelnetOption {
 }
 
 trait ByteSource {
-    fn read_byte(&mut self, deadline: Instant) -> io::Result<Option<u8>>;
+    /// The next byte from the client, or `None` if none arrives in time.
+    fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>, EarlyEnd>;
 
     /// Removes and returns the bytes this source has already taken from the
     /// client but not yet handed out through `read_byte`. Never reads more.
@@ -112,7 +114,7 @@ impl TimeoutReader {
 }
 
 impl ByteSource for TimeoutReader {
-    fn read_byte(&mut self, deadline: Instant) -> io::Result<Option<u8>> {
+    fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>, EarlyEnd> {
         if self.head < self.tail {
             let byte = self.buffer[self.head];
             self.head += 1;
@@ -128,15 +130,17 @@ impl ByteSource for TimeoutReader {
             let timeout = sys::PollTimeout::from_duration(deadline.saturating_duration_since(now));
 
             match sys::stdin_readiness(timeout)? {
-                sys::PollReadiness::Ready => match sys::read_stdin(&mut self.buffer)? {
-                    sys::StdinRead::Bytes(bytes_read) => {
-                        self.head = 1;
-                        self.tail = bytes_read;
-                        return Ok(Some(self.buffer[0]));
+                sys::PollReadiness::Ready => {
+                    match sys::read_stdin(&mut self.buffer).map_err(EarlyEnd::from_client_error)? {
+                        sys::StdinRead::Bytes(bytes_read) => {
+                            self.head = 1;
+                            self.tail = bytes_read;
+                            return Ok(Some(self.buffer[0]));
+                        }
+                        sys::StdinRead::Eof => return Err(EarlyEnd::ViewerLeft),
+                        sys::StdinRead::Interrupted => {}
                     }
-                    sys::StdinRead::Eof => return Ok(None),
-                    sys::StdinRead::Interrupted => {}
-                },
+                }
                 sys::PollReadiness::Timeout => return Ok(None),
                 sys::PollReadiness::Interrupted => {}
             }
@@ -173,10 +177,9 @@ impl SessionSource for StdinSessionSource {
 /// session instead of piling up unread input.
 ///
 /// Leaving from the keyboard matters because it is the only exit this side
-/// can clean up after: the terminal is restored before the connection closes.
-/// When the user ends the connection in their client instead (`^]quit`), the
-/// restore sequence has nowhere to go and their terminal stays as the last
-/// frame left it.
+/// can clean up after: the screen is cleared before the connection closes.
+/// When the user ends the connection in their client instead (`^]quit`), nothing
+/// reaches them any more and the last picture stays on their screen.
 ///
 /// Negotiation parses through the same instance and then hands it to the
 /// render loop, so a command that straddles the end of negotiation is still
@@ -392,27 +395,28 @@ enum Subnegotiation {
 }
 
 fn parse_subnegotiation(bytes: &[u8]) -> Option<Subnegotiation> {
-    match bytes.first().copied().map(TelnetOption::new) {
-        Some(TelnetOption::TTYPE) if bytes.len() >= 2 => Some(Subnegotiation::TerminalType(
-            String::from_utf8_lossy(&bytes[2..]).into_owned(),
+    let (&option, payload) = bytes.split_first()?;
+    match (TelnetOption::new(option), payload) {
+        (TelnetOption::TTYPE, [IS, term @ ..]) => Some(Subnegotiation::TerminalType(
+            String::from_utf8_lossy(term).into_owned(),
         )),
-        Some(TelnetOption::NAWS) if bytes.len() >= 5 => {
-            let width = u16::from_be_bytes([bytes[1], bytes[2]]);
-            let height = u16::from_be_bytes([bytes[3], bytes[4]]);
-            let viewport_area = u32::from(width) * u32::from(height);
-
-            if width > MAX_NAWS_WIDTH
-                || height > MAX_NAWS_HEIGHT
-                || viewport_area > MAX_NAWS_VIEWPORT_AREA
-            {
-                return None;
-            }
-
-            TerminalSize::try_new(i32::from(width), i32::from(height))
-                .map(Subnegotiation::WindowSize)
-        }
+        (TelnetOption::NAWS, &[width_hi, width_lo, height_hi, height_lo, ..]) => bounded_window(
+            u16::from_be_bytes([width_hi, width_lo]),
+            u16::from_be_bytes([height_hi, height_lo]),
+        )
+        .map(Subnegotiation::WindowSize),
         _ => None,
     }
+}
+
+/// The part of a client's window that is drawn on: all of it, or as much of the
+/// top left as the limits allow. Rows end by filling the line and the counter
+/// by filling the screen, so the sky still reaches the edges of the window.
+fn bounded_window(width: u16, height: u16) -> Option<TerminalSize> {
+    let width = u32::from(width.min(MAX_NAWS_WIDTH));
+    let height = u32::from(height.min(MAX_NAWS_HEIGHT));
+    let affordable = MAX_NAWS_VIEWPORT_AREA.checked_div(width)?;
+    TerminalSize::try_new(width as i32, height.min(affordable) as i32)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -707,10 +711,7 @@ fn negotiate_telnet_with_source(
     let mut deadline = Instant::now() + Duration::from_secs(1);
 
     while !negotiation.is_complete() {
-        let Some(byte) = input
-            .read_byte(deadline)
-            .map_err(EarlyEnd::from_client_error)?
-        else {
+        let Some(byte) = input.read_byte(deadline)? else {
             break;
         };
 
@@ -807,7 +808,7 @@ mod tests {
     }
 
     impl ByteSource for ScriptedByteSource {
-        fn read_byte(&mut self, _deadline: Instant) -> io::Result<Option<u8>> {
+        fn read_byte(&mut self, _deadline: Instant) -> Result<Option<u8>, EarlyEnd> {
             let Some(byte) = self.bytes.get(self.position).copied() else {
                 return Ok(None);
             };
@@ -888,16 +889,25 @@ mod tests {
     }
 
     #[test]
-    fn ignores_window_sizes_over_remote_viewport_limits() {
-        // Check each independent limit plus a pair that fits both axes but
-        // exceeds their combined area budget.
-        for (width, height) in [
-            (MAX_NAWS_WIDTH + 1, 1),
-            (1, MAX_NAWS_HEIGHT + 1),
-            (400, 200),
-            (10_000, 10_000),
+    fn cuts_larger_windows_down_to_the_remote_viewport_limits() {
+        for ((width, height), (drawn_width, drawn_height)) in [
+            ((MAX_NAWS_WIDTH + 1, 24), (MAX_NAWS_WIDTH, 24)),
+            ((80, MAX_NAWS_HEIGHT + 1), (80, MAX_NAWS_HEIGHT)),
+            // Within both limits, but not within the area they share. This is a
+            // terminal that fills a 4K monitor.
+            ((400, 170), (400, 163)),
+            ((548, 144), (512, 128)),
+            ((u16::MAX, u16::MAX), (512, 128)),
         ] {
-            assert_eq!(parse_subnegotiation(&naws_payload(width, height)), None);
+            assert_eq!(
+                parse_subnegotiation(&naws_payload(width, height)),
+                Some(Subnegotiation::WindowSize(TerminalSize::new(
+                    drawn_width,
+                    drawn_height
+                ))),
+                "{width}x{height}"
+            );
+            assert!(u32::from(drawn_width) * u32::from(drawn_height) <= MAX_NAWS_VIEWPORT_AREA);
         }
     }
 
@@ -917,6 +927,10 @@ mod tests {
     fn ignores_incomplete_or_unknown_subnegotiation() {
         assert_eq!(parse_subnegotiation(&[]), None);
         assert_eq!(parse_subnegotiation(&[option(TelnetOption::TTYPE)]), None);
+        assert_eq!(
+            parse_subnegotiation(&[option(TelnetOption::TTYPE), SEND, b'x']),
+            None
+        );
         assert_eq!(
             parse_subnegotiation(&[option(TelnetOption::NAWS), 0, 80, 0]),
             None
@@ -1297,17 +1311,6 @@ mod tests {
     }
 
     #[test]
-    fn negotiation_ignores_oversized_window_size_read_ahead() {
-        let mut script = scripted_handshake(80, 24);
-        script.extend(naws(MAX_NAWS_WIDTH + 1, 24));
-        let mut input = ScriptedByteSource::new(script);
-
-        let (session, _) = negotiate(&mut input);
-
-        assert_eq!(session.info.size, Some(TerminalSize::new(80, 24)));
-    }
-
-    #[test]
     fn session_input_finishes_a_command_split_across_negotiation_end() {
         let update = naws(40, 12);
         let (read_ahead, later) = update.split_at(5);
@@ -1480,13 +1483,9 @@ mod tests {
         let mut input = SessionInput::new();
 
         assert_eq!(
-            input.feed(&naws(MAX_NAWS_WIDTH, 128)),
+            input.feed(&naws(10_000, 10_000)),
             Some(TerminalSize::new(MAX_NAWS_WIDTH, 128))
         );
-        assert_eq!(input.feed(&naws(MAX_NAWS_WIDTH + 1, 1)), None);
-        assert_eq!(input.feed(&naws(1, MAX_NAWS_HEIGHT + 1)), None);
-        assert_eq!(input.feed(&naws(400, 200)), None);
-        assert_eq!(input.feed(&naws(10_000, 10_000)), None);
     }
 
     #[test]

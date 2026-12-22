@@ -29,8 +29,9 @@ jobs:
 
     steps:
       - name: Checkout tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Match tag to package version
@@ -51,8 +52,9 @@ jobs:
 
     steps:
       - name: Checkout tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Install stable Rust
@@ -72,7 +74,7 @@ jobs:
           echo "path=$archive" >> "$GITHUB_OUTPUT"
 
       - name: Stage Linux artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-linux
           path: ${{ steps.archive.outputs.path }}
@@ -87,8 +89,9 @@ jobs:
 
     steps:
       - name: Checkout tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Install stable Rust
@@ -114,7 +117,7 @@ jobs:
           echo "path=$archive" >> "$GITHUB_OUTPUT"
 
       - name: Stage macOS artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-macos
           path: ${{ steps.archive.outputs.path }}
@@ -131,7 +134,7 @@ jobs:
 
     steps:
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: release-*
           path: release-assets

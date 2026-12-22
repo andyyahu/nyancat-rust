@@ -219,6 +219,119 @@ fn non_utf8_arguments_are_reported_as_cli_errors() -> io::Result<()> {
     Ok(())
 }
 
+/// How far `output` scrolls a terminal of `height` lines whose cursor is on the
+/// last one, as it is in a shell that has been used for a while.
+fn lines_scrolled(output: &str, height: usize) -> usize {
+    let (mut line, mut saved, mut scrolled) = (height, 0, 0);
+    let mut rest = output;
+    while let Some(start) = rest.find(['\n', '\x1b']) {
+        rest = &rest[start..];
+        if let Some(after) = rest.strip_prefix('\n') {
+            rest = after;
+            scrolled += usize::from(line == height);
+            line = height.min(line + 1);
+            continue;
+        }
+
+        let sequence = rest.strip_prefix("\x1b[").expect("a control sequence");
+        let end = sequence
+            .find(|byte: char| byte.is_ascii_alphabetic())
+            .expect("the end of the control sequence");
+        match &sequence[end..=end] {
+            "s" => saved = line,
+            "u" => line = saved,
+            "A" => line -= sequence[..end].parse::<usize>().unwrap(),
+            "m" | "K" | "J" => {}
+            other => panic!("unexpected sequence ending in {other}"),
+        }
+        rest = &sequence[end + 1..];
+    }
+    scrolled
+}
+
+#[test]
+fn a_picture_at_the_cursor_scrolls_once_and_then_stays_in_place() -> io::Result<()> {
+    for intro in [false, true] {
+        let output = nyancat()
+            .args(["--no-clear", "--no-title", "--frames", "5", "--delay", "10"])
+            .args(intro.then_some("--intro"))
+            .env("TERM", "xterm-256color")
+            .stdin(Stdio::null())
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.matches("You have nyaned for").count(), 5);
+
+        // The picture needs 23 lines above the counter's. Leaving takes one more.
+        assert_eq!(lines_scrolled(&stdout, 24), 24, "with an intro: {intro}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn no_color_holds_for_the_intro_as_well() -> io::Result<()> {
+    let output = nyancat()
+        .args(["--intro", "--frames", "1"])
+        .env("TERM", "xterm-256color")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert!(stdout.contains("Starting in 1..."));
+    assert!(stdout.contains("You have nyaned for"));
+    // Handing the terminal back resets it, and nothing else touches attributes.
+    let attributes: Vec<&str> = stdout
+        .split("\x1b[")
+        .skip(1)
+        .filter_map(|rest| {
+            let end = rest.find(|byte: char| byte.is_ascii_alphabetic())?;
+            rest[end..].starts_with('m').then(|| &rest[..end])
+        })
+        .collect();
+    assert_eq!(attributes, ["0"]);
+
+    Ok(())
+}
+
+#[test]
+fn colorterm_reaches_the_choice_of_the_palette() -> io::Result<()> {
+    let output = nyancat()
+        .args(["--frames", "1"])
+        .env("TERM", "brand-new")
+        .env("COLORTERM", "truecolor")
+        .env_remove("NO_COLOR")
+        .stdin(Stdio::null())
+        .output()?;
+
+    assert!(String::from_utf8_lossy(&output.stdout).contains("\x1b[48;5;17m"));
+
+    Ok(())
+}
+
+/// Whether one edge leaves anything to show depends on the terminal, so this is
+/// found after the options were accepted. It must not have touched the terminal.
+#[test]
+fn a_crop_that_leaves_nothing_to_show_is_an_error() -> io::Result<()> {
+    for (crop, expected) in [
+        ("--min-rows=60", "at 80x24 the rows go from 20 to 43"),
+        ("--max-cols=-20", "at 80x24 the columns go from 12 to 52"),
+    ] {
+        let output = nyancat()
+            .args([crop, "--frames", "1"])
+            .env("TERM", "xterm-256color")
+            .stdin(Stdio::null())
+            .output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert_eq!(output.status.code(), Some(1), "{crop}: {stderr}");
+        assert!(stderr.contains(expected), "{crop}: {stderr}");
+        assert!(output.stdout.is_empty(), "{crop} wrote to the terminal");
+    }
+
+    Ok(())
+}
+
 #[test]
 fn non_utf8_program_name_does_not_prevent_startup() -> io::Result<()> {
     let output = nyancat()

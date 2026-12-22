@@ -220,12 +220,15 @@ check_absent "$benchmark_out" "You have nyaned for" "benchmark counter text"
 check_absent "$benchmark_err" "$esc" "terminal styling on redirected benchmark stderr"
 check_absent "$help_out" "$esc" "terminal styling on redirected help output"
 
-check_absent "$service_out" "${esc}[?1049" "alternate screen in a telnet session"
+# A telnet client that hangs up could not be given any of these back.
+check_absent "$service_out" "${esc}[?" "screen or cursor mode in a telnet session"
+check_absent "$service_out" "${esc}]" "title in a telnet session"
 check_contains "$telnet_out" "$telnet_iac_wont_echo" "telnet negotiation prefix"
 check_contains "$telnet_out" "${esc}[s${esc}[u${esc}[104m" "telnet ANSI frame prefix"
 check_char_count "$normal_out" '\000' 0 "normal NUL bytes"
-check_char_count "$telnet_out" '\000' 23 "telnet NUL newline bytes"
-check_char_count "$telnet_out" '\015' 23 "telnet CR newline bytes"
+# 23 to make room for the picture and 23 that end its rows.
+check_char_count "$telnet_out" '\000' 46 "telnet NUL newline bytes"
+check_char_count "$telnet_out" '\015' 46 "telnet CR newline bytes"
 
 nocolor_out="$work_dir/nocolor.out"
 env NO_COLOR=1 TERM=xterm-256color "$BIN" --frames 1 --no-title --no-clear --no-counter > "$nocolor_out"

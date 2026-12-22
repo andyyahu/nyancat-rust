@@ -75,6 +75,17 @@ impl FrameBuffer {
         }
     }
 
+    /// Makes sure that `lines` more lines follow the cursor's, by scrolling if
+    /// need be, and saves the place where they start. Drawing that much from
+    /// there does not scroll any more, so the place stays right.
+    pub(super) fn push_room(&mut self, telnet: bool, lines: usize) {
+        if lines > 0 {
+            self.push_newlines(telnet, lines);
+            let _ = write!(self, "\x1b[{lines}A");
+        }
+        self.push_bytes(b"\x1b[s");
+    }
+
     /// Moves the cursor to a zero-based line and column.
     pub(super) fn push_cursor_position(&mut self, line: usize, column: usize) {
         let _ = write!(self, "\x1b[{};{}H", line + 1, column + 1);
@@ -158,6 +169,19 @@ mod tests {
         buffer.push_newlines(true, 2);
 
         assert_eq!(buffer.as_bytes(), b"\r\0\n\r\0\n");
+    }
+
+    #[test]
+    fn room_is_made_before_its_start_is_saved() {
+        let mut buffer = FrameBuffer::with_capacity(16);
+
+        buffer.push_room(false, 3);
+        assert_eq!(buffer.as_bytes(), b"\n\n\n\x1b[3A\x1b[s");
+
+        // Moving up by zero lines would move up by one.
+        buffer.clear();
+        buffer.push_room(true, 0);
+        assert_eq!(buffer.as_bytes(), b"\x1b[s");
     }
 
     #[test]

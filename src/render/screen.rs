@@ -116,6 +116,8 @@ impl<'a> Screen<'a> {
         let parameters = &bytes[2..end];
 
         match bytes[end] {
+            // A reset brings back what an untouched screen starts with.
+            b'm' if parameters == b"0" => self.color = b"",
             b'm' => self.color = parameters,
             b'H' => (self.row, self.column) = cursor_position(parameters),
             b'C' => self.column += cursor_distance(parameters),
