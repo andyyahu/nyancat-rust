@@ -7,6 +7,7 @@ use crate::sys;
 use crate::telnet::SessionInput;
 use crate::terminal::Canvas;
 use std::io;
+use std::panic;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -99,6 +100,7 @@ impl TerminalSession {
     pub(crate) fn enter(output: Output, loan: Loan) -> Result<Self, EarlyEnd> {
         let loan = *LOAN.get_or_init(|| loan);
         install_signal_handlers()?;
+        hand_back_before_panic_messages();
 
         // Any part of the sequences may arrive even if the write fails, so the
         // loan starts before it.
@@ -115,11 +117,24 @@ impl TerminalSession {
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
-        // How the session ended is already decided, and when it ended because
-        // nobody reads any more this goes nowhere either.
-        let _ = self.output.send(&self.loan.returning().concat());
-        BORROWED.store(false, Ordering::Relaxed);
+        // A panic has handed it back already.
+        if BORROWED.load(Ordering::Relaxed) {
+            // How the session ended is decided by now, and when it ended because
+            // nobody reads any more this goes nowhere either.
+            let _ = self.output.send(&self.loan.returning().concat());
+            BORROWED.store(false, Ordering::Relaxed);
+        }
     }
+}
+
+/// The message of a panic is printed before anything is dropped. On the alternate
+/// screen it would vanish along with that, and nobody could report it.
+fn hand_back_before_panic_messages() {
+    let print_message = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        hand_back_now();
+        print_message(info);
+    }));
 }
 
 /// How a session hears from whoever is watching. Once the animation runs, this
@@ -158,7 +173,7 @@ fn install_signal_handlers() -> io::Result<()> {
 }
 
 extern "C" fn handle_exit_signal(signal_number: i32) {
-    hand_back_from_signal();
+    hand_back_now();
     if !sys::reraise_with_default(signal_number) {
         sys::exit(128 + signal_number);
     }
@@ -171,7 +186,7 @@ extern "C" fn handle_exit_signal(signal_number: i32) {
 /// Without a shell that could continue it, the process does not stop: the
 /// kernel drops the signal, and this runs through without a pause.
 extern "C" fn handle_suspend_signal(signal_number: i32) {
-    let borrowed = hand_back_from_signal();
+    let borrowed = hand_back_now();
     sys::reraise_with_default(signal_number);
     sys::deliver_pending(signal_number);
 
@@ -185,9 +200,10 @@ extern "C" fn handle_resize_signal(_: i32) {
     RESIZE_PENDING.store(true, Ordering::Relaxed);
 }
 
-/// Does what dropping the session would, with nothing but async-signal-safe
-/// calls. Returns whether there was anything to hand back.
-fn hand_back_from_signal() -> bool {
+/// Does what dropping the session would, from a signal handler or a panic: with
+/// nothing but async-signal-safe calls. Returns whether there was anything to
+/// hand back.
+fn hand_back_now() -> bool {
     let Some(loan) = LOAN.get().filter(|_| BORROWED.load(Ordering::Relaxed)) else {
         return false;
     };
@@ -221,6 +237,42 @@ fn write_from_signal(sequences: [&'static [u8]; 2]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env;
+    use std::io::Read;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::{Command, Stdio};
+
+    /// Runs this test again as a process of its own, because a session takes
+    /// over the signal handlers and the panic hook for good.
+    #[test]
+    fn a_panic_message_comes_after_the_terminal_is_handed_back() {
+        const INSIDE: &str = "NYANCAT_TEST_PANIC_IN_A_SESSION";
+        if env::var_os(INSIDE).is_some() {
+            let loan = Loan::new(&Config::default());
+            let _session = TerminalSession::enter(Output::to_terminal().unwrap(), loan).unwrap();
+            panic!("out of pop tarts");
+        }
+
+        // One socket for both, to see in which order they are written.
+        let (mut terminal, inside) = UnixStream::pair().unwrap();
+        let status = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("runtime::tests::a_panic_message_comes_after_the_terminal_is_handed_back")
+            .env(INSIDE, "1")
+            .stdin(Stdio::null())
+            .stdout(OwnedFd::from(inside.try_clone().unwrap()))
+            .stderr(OwnedFd::from(inside))
+            .status()
+            .unwrap();
+        let mut output = String::new();
+        terminal.read_to_string(&mut output).unwrap();
+
+        assert!(!status.success());
+        let (before, message) = output.split_once("out of pop tarts").unwrap();
+        assert!(before.contains("\x1b[?1049l\x1b[23;0t"), "{before:?}");
+        assert!(!message.contains('\x1b'), "handed back twice: {message:?}");
+    }
 
     #[test]
     fn a_session_borrows_the_alternate_screen_the_cursor_and_the_title() {
