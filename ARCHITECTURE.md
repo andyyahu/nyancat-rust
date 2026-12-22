@@ -97,6 +97,8 @@ The geometric crop options (`--min-rows`, `--max-rows`, `--min-cols`, `--max-col
 
 What a crop comes to depends on the terminal, so it is settled where the size is known: `RenderState::new`, at the start and after every resize. The range it holds always fits the terminal. A picture that does not would wrap or scroll on every frame, and it is the terminal that bounds the work and the memory of a frame, not a limit of ours. A `Canvas::Endless`, a pipe or a file, has no edges. It gets what was asked for, and a crop of 10,000 by 10,000 cells takes the 200 MB it is large.
 
+A crop can also leave nothing. If the user's own numbers contradict each other, the CLI says so. If it takes the terminal's size to tell, `main.rs` reports it before the terminal is touched. Later it is no error: a window that was made too small shows an empty picture until it grows again. The same goes for a telnet client from the start, because it chose the size and must not be able to make the service fail.
+
 ## Runtime And Signals
 
 `Loan` says what a session borrows and has both sequences, the one that takes it and the one that hands it back, so a mode cannot be added to one and forgotten in the other. `TerminalSession::enter` sends the first; a session that exists is a terminal on loan. Normal execution and unwinding panics hand it back when the session is dropped. Signal paths cannot rely on unwinding, so they do the same with raw async-signal-safe output. `SIGHUP`, `SIGINT`, `SIGQUIT`, and `SIGTERM` all restore first and are then re-raised with their default action, so callers observe the conventional signal status.

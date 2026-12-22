@@ -219,6 +219,29 @@ fn non_utf8_arguments_are_reported_as_cli_errors() -> io::Result<()> {
     Ok(())
 }
 
+/// Whether one edge leaves anything to show depends on the terminal, so this is
+/// found after the options were accepted. It must not have touched the terminal.
+#[test]
+fn a_crop_that_leaves_nothing_to_show_is_an_error() -> io::Result<()> {
+    for (crop, expected) in [
+        ("--min-rows=60", "at 80x24 the rows go from 20 to 43"),
+        ("--max-cols=-20", "at 80x24 the columns go from 12 to 52"),
+    ] {
+        let output = nyancat()
+            .args([crop, "--frames", "1"])
+            .env("TERM", "xterm-256color")
+            .stdin(Stdio::null())
+            .output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert_eq!(output.status.code(), Some(1), "{crop}: {stderr}");
+        assert!(stderr.contains(expected), "{crop}: {stderr}");
+        assert!(output.stdout.is_empty(), "{crop} wrote to the terminal");
+    }
+
+    Ok(())
+}
+
 #[test]
 fn non_utf8_program_name_does_not_prevent_startup() -> io::Result<()> {
     let output = nyancat()

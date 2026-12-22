@@ -116,6 +116,11 @@ fn play(mut config: Config) -> Result<Option<BenchmarkReport>, EarlyEnd> {
 
     let palette = Palette::new(terminal_type);
     let state = RenderState::new(&config, &palette, canvas);
+    // The window of a telnet client is the client's to choose and to enlarge
+    // again. A crop that does not suit it is no failure of the service.
+    if !config.telnet {
+        state.check_crop(&RenderState::new(&Config::default(), &palette, canvas))?;
+    }
     let mut session = TerminalSession::enter(output, Loan::new(&config))?;
     run(&config, state, &palette, viewer, &mut session)
 }

@@ -350,6 +350,26 @@ mod tests {
     }
 
     #[test]
+    fn a_crop_outside_of_a_small_window_is_back_when_the_window_grows() {
+        let config = config(&["--min-rows=40"]);
+        let palette = Palette::new(TerminalType::Xterm256);
+        let mut session = Session::new(&config, &palette, TerminalSize::new(80, 24));
+        session.draw(0);
+        assert_eq!(session.reel.state.rows, 40..43);
+
+        for (tick, height, visible) in [(1, 16, false), (4, 24, true)] {
+            session.size = TerminalSize::new(80, height);
+            session.screen = blank(session.size);
+            session.reel.resize(Canvas::Terminal(session.size));
+            assert_eq!(!session.reel.state.rows.is_empty(), visible);
+            for tick in tick..tick + 3 {
+                session.draw(tick);
+                assert!(session.is_current(tick), "tick {tick}");
+            }
+        }
+    }
+
+    #[test]
     fn a_picture_that_cannot_be_addressed_is_always_complete() {
         // Drawn wherever the cursor was, or into a pipe and too large for the
         // terminal that is assumed behind it.

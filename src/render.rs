@@ -20,7 +20,7 @@ pub(crate) use palette::Palette;
 use picture::{for_each_change, for_each_run};
 use reel::Reel;
 use render_loop::RenderLoop;
-use std::io::Write;
+use std::io::{self, Write};
 use std::ops::Range;
 use std::thread;
 use std::time::Duration;
@@ -51,6 +51,29 @@ impl RenderState {
             rows: resolve(rows, FRAME_HEIGHT, row_room),
             cols: resolve(cols, FRAME_WIDTH, col_room),
         }
+    }
+
+    /// Reports a crop that leaves nothing of the picture. `uncropped` is what
+    /// the same terminal shows without one.
+    pub(crate) fn check_crop(&self, uncropped: &Self) -> io::Result<()> {
+        for (axis, cells, all) in [
+            ("row", &self.rows, &uncropped.rows),
+            ("column", &self.cols, &uncropped.cols),
+        ] {
+            if cells.is_empty() && !all.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "the {axis} crop leaves nothing to show; at {}x{} the {axis}s go from {} to {}",
+                        self.terminal_size.width(),
+                        self.terminal_size.height(),
+                        all.start,
+                        all.end
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
