@@ -83,6 +83,11 @@ impl<'a> Reel<'a> {
                 renderer.render_frame(out, state, frame_index, seconds);
             }
         }
+        if renderer.config.telnet && renderer.palette.output.is_some() {
+            // A client can hang up after any frame. Whatever is printed on that
+            // terminal next must not take on the last colour drawn.
+            out.push_bytes(b"\x1b[0m");
+        }
 
         self.shown = renderer.can_update(state).then_some(tick);
         self.counter = Some(counter);
@@ -244,6 +249,32 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn no_frame_leaves_its_colours_on_a_telnet_client() {
+        for options in [
+            &["--telnet"][..],
+            &["--telnet", "--no-counter"],
+            &["--telnet", "--no-clear", "--no-counter"],
+        ] {
+            let config = config(options);
+            let palette = Palette::new(TerminalType::Xterm256);
+            let size = TerminalSize::new(80, 24);
+            let mut reel = Reel::new(
+                Renderer::new(&config, &palette),
+                RenderState::new(&config, size),
+            );
+
+            for tick in [0, 1, 2, 4, 30] {
+                let mut out = FrameBuffer::with_capacity(0);
+                reel.draw(&mut out, tick, seconds(tick));
+                assert!(
+                    out.as_bytes().ends_with(b"\x1b[0m"),
+                    "{options:?}, tick {tick}"
+                );
             }
         }
     }

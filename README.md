@@ -54,7 +54,7 @@ Then connect with:
 telnet localhost 23
 ```
 
-Press `q` or Ctrl-C to leave; the server then restores your terminal before it closes the connection. Closing the connection from the client side (`^]` then `quit`) also works, but leaves the terminal on the alternate screen with the cursor hidden until you run `reset`.
+Press `q` or Ctrl-C to leave; the server then restores your terminal before it closes the connection. Closing the connection from the client side (`^]` then `quit`) also works, but the server cannot tidy up after that: the last picture stays on the screen and the cursor stays hidden until you run `reset`.
 
 Example systemd service files are included in the `systemd/` directory.
 The supplied service expects the executable at `/usr/bin/nyancat`; adjust

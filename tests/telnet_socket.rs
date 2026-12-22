@@ -17,8 +17,9 @@ const IP: u8 = 244;
 const TTYPE: u8 = 24;
 const NAWS: u8 = 31;
 const FRAME_PREFIX: &[u8] = b"\x1b[u";
-const ALTERNATE_SCREEN_ENTRY: &[u8] = b"\x1b[?1049h";
-const TERMINAL_RESTORE: &[u8] = b"\x1b[?25h\x1b[0m\x1b[?1049l";
+const TERMINAL_ENTRY: &[u8] = b"\x1b[H\x1b[2J\x1b[?25l";
+const TERMINAL_RESTORE: &[u8] = b"\x1b[?25h\x1b[0m\x1b[H\x1b[2J";
+const ALTERNATE_SCREEN: &[u8] = b"\x1b[?1049";
 const TELNET_NEWLINE: &[u8] = b"\r\0\n";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -132,10 +133,10 @@ fn spawn_telnet_child(
     Ok(ChildGuard { child })
 }
 
-/// Like `spawn_telnet`, but drawing on the alternate screen with the cursor
-/// hidden, as a deployed session does. The other tests pass `--no-clear`,
-/// which leaves nothing on the client's terminal to restore.
-fn spawn_alternate_screen_telnet() -> io::Result<(ChildGuard, TcpStream)> {
+/// Like `spawn_telnet`, but taking over the client's screen and cursor, as a
+/// deployed session does. The other tests pass `--no-clear`, which leaves
+/// nothing on the client's terminal to restore.
+fn spawn_full_screen_telnet() -> io::Result<(ChildGuard, TcpStream)> {
     let (client, server) = loopback_connection()?;
     let child_stdin: OwnedFd = server.try_clone()?.into();
     let child_stdout: OwnedFd = server.into();
@@ -478,11 +479,11 @@ fn quit_keys_end_the_session_and_restore_the_client_terminal() -> io::Result<()>
         ("IAC IP", &[IAC, IP]),
     ] {
         let deadline = Instant::now() + TEST_TIMEOUT;
-        let (mut child, mut client) = spawn_alternate_screen_telnet()?;
+        let (mut child, mut client) = spawn_full_screen_telnet()?;
         client.write_all(&initial_handshake())?;
 
         let mut output = Vec::new();
-        read_until_contains(&mut client, &mut output, ALTERNATE_SCREEN_ENTRY, deadline)?;
+        read_until_contains(&mut client, &mut output, TERMINAL_ENTRY, deadline)?;
         client.write_all(key)?;
 
         // The client keeps its side open: the session has to end by itself,
@@ -503,6 +504,11 @@ fn quit_keys_end_the_session_and_restore_the_client_terminal() -> io::Result<()>
         assert!(
             output.ends_with(TERMINAL_RESTORE),
             "{label}: the session did not end with the terminal restore sequence"
+        );
+        // A client that hangs up instead could never be brought back from it.
+        assert!(
+            !contains(&output, ALTERNATE_SCREEN),
+            "{label}: the session used the alternate screen"
         );
     }
 

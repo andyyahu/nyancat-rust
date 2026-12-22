@@ -13,7 +13,7 @@ Twelve pictures in a loop, shown on time, on a terminal that is borrowed and han
 Three things the original does stay, because they are right and not because they are original:
 
 - **A disturbed picture heals by itself.** When other output lands on the screen, the animation is whole again within one loop, without anyone asking for it.
-- **A telnet session stays out of the alternate screen** *(target)*. A client that hangs up can no longer be sent anything, so that screen is something the server cannot be sure to return.
+- **A telnet session stays out of the alternate screen.** A client that hangs up can no longer be sent anything, so that screen is something the server cannot be sure to return.
 - **"You have nyaned for ... seconds!"** is not one of the twelve pictures, but it is part of the joke. It only travels when the number changes.
 
 ## Yardstick
@@ -102,7 +102,11 @@ The geometric crop options (`--min-rows`, `--max-rows`, `--min-cols`, `--max-col
 
 The signal-path restore write is bounded. The handler waits at most one second for stdout to become writable before each write, so a reader that has stopped draining (a stalled telnet peer, a frozen terminal) cannot hold the process inside its own exit handler. When stdout stays blocked the restore sequence is skipped and the signal still ends the process with its conventional status.
 
-In clear-screen mode the animation runs on the **alternate screen buffer** (`\x1b[?1049h` at startup, `\x1b[?1049l` on restore), so the terminal's prior contents and scrollback are restored on exit instead of being cleared.
+Which screen a session borrows depends on whether it can be returned:
+
+- **Local:** the alternate screen, with the cursor hidden. The user's own screen comes back with everything on it.
+- **Telnet:** the screen in use, wiped, with the cursor hidden. Leaving wipes it again. A client that hangs up instead keeps the last picture and a hidden cursor, on a screen where their shell goes on. The alternate screen would keep them until a `reset`. Every telnet frame also ends with the colors reset, because it may be the last one to arrive.
+- **`--no-clear`:** none. The picture is drawn at the cursor, which stays visible.
 
 The resize signal path only sets an atomic flag. The render loop consumes that flag, recalculates crop bounds in normal code, and (in clear-screen mode) clears the screen for that one frame so a now-narrower or shorter animation cannot leave stale cells from the previous terminal size along the right edge or below the cat.
 
@@ -116,7 +120,7 @@ Telnet support is intentionally synchronous:
 - `TimeoutReader` is the production stdin/poll source.
 - Negotiation parses through a `SessionInput` and returns it with the terminal metadata (`TelnetSession`). Bytes the reader had already fetched when negotiation ended are fed through it first, so a window-size update that arrives with the handshake sizes the very first frame and a command split across the end of negotiation is still framed correctly.
 - `SessionInput` drains client bytes between frames after negotiation: bounded mid-session NAWS updates reflow the animation (with the same one-shot screen clear as a local resize), EOF ends the session cleanly, and genuine poll/read failures propagate as I/O errors. Reads are capped per frame so a flooding client cannot starve rendering.
-- `SessionInput` also lets the user leave from the keyboard: `q`, `Q`, Ctrl-C (sent as a plain `0x03` byte by a client in character mode) or a telnet Interrupt Process command ends the run like a reached frame limit, so the terminal is restored before the connection closes. Only plain data bytes count as keys; the same values inside commands, options, and subnegotiation payloads do not. A key seen during negotiation is remembered and acted on at the first drain, which also means a key pressed during the intro takes effect once the countdown ends. This exit exists because it is the only one the server can clean up after: when the user closes the connection in their own client (`^]quit`), the restore sequence cannot be delivered and their terminal stays on the alternate screen with the cursor hidden.
+- `SessionInput` also lets the user leave from the keyboard: `q`, `Q`, Ctrl-C (sent as a plain `0x03` byte by a client in character mode) or a telnet Interrupt Process command ends the run like a reached frame limit, so the terminal is restored before the connection closes. Only plain data bytes count as keys; the same values inside commands, options, and subnegotiation payloads do not. A key seen during negotiation is remembered and acted on at the first drain, which also means a key pressed during the intro takes effect once the countdown ends. This exit exists because it is the only one the server can clean up after: when the user closes the connection in their own client (`^]quit`), the restore sequence cannot be delivered.
 
 Writes are bounded as well. When stdout is a socket, `Output` arms a 30-second send timeout on it (`SO_SNDTIMEO`, set through std in `sys.rs`) and makes it block, in case the supervisor used it without. A client that stays connected but accepts no bytes for that long makes the pending write fail; the session then ends as a clean disconnect and frees its slot in the supervisor's connection budget instead of blocking in `write` indefinitely. `Output` remembers that and sends this client nothing more, which would only wait out the timeout again. The clock only runs while a write is waiting, so a slow client that still drains is unaffected, and any partial progress restarts it. When stdout is not a socket there is nothing to arm and writes block as before.
 

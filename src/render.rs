@@ -397,7 +397,7 @@ fn show_intro(session: &mut TerminalSession, config: &Config) -> Result<(), Earl
     }
 
     if config.clear_screen {
-        session.send(b"\x1b[H\x1b[2J\x1b[?25l")?;
+        session.send(b"\x1b[H\x1b[2J")?;
     }
 
     Ok(())

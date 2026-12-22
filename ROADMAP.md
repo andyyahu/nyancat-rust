@@ -41,7 +41,6 @@
 
 終端機：
 
-- telnet session 還會進 alternate screen，所以對方用 `^]quit` 斷線後，畫面不會還原。
 - 進入和離開終端機的動作分散在 `main.rs`、`render.rs` 和 `runtime.rs`，本機和 telnet 也各走一條路。目標是由同一個 session 負責借和還。
 - `Ctrl-Z` 和 `Ctrl-\` 離開時不還原終端機；視窗標題改了之後沒有還。
 
