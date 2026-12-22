@@ -14,7 +14,7 @@
 - **TrueColor support** - Optional 24-bit high-definition rendering mode
 - **Benchmark mode** - Zero-delay rendering for performance testing
 - **Telnet mode** - Share Nyancat over the network through socket activation or inetd; the animation reflows live when the client window resizes
-- **Linux first** - Linux is the supported platform. CI also builds and tests on macOS; the code has entries for the BSDs, but nobody has run it there. A platform it does not know refuses to compile instead of misbehaving
+- **Linux first** - Linux is the supported platform, and releases come as a Linux binary. CI also builds and tests on macOS; the code has entries for the BSDs, but nobody has run it there. A platform it does not know refuses to compile instead of misbehaving
 - **Zero dependencies** - No external crates, and the Linux release is a static binary that needs nothing from your system
 
 ## 🚀 Quick Start
@@ -48,6 +48,8 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now nyancat.socket
 ```
 
+In an unpacked release the program is `bin/nyancat` instead of `target/release/nyancat`; the rest is the same.
+
 Then connect with:
 
 ```bash
@@ -62,13 +64,25 @@ The supplied service expects the executable at `/usr/bin/nyancat`; adjust
 
 ## 📦 Installation
 
-### From a release artifact
+### From a release
 
-Download the archive matching your platform and architecture from [GitHub Releases](https://github.com/andyyahu/nyancat-rust/releases). Archives are named `nyancat-vX.Y.Z-<target>.tar.gz`; the executable is under `bin/nyancat` and the man page under `share/man/man1/nyancat.1`. Verify the download against the release's `SHA256SUMS` file before installing it.
+[GitHub Releases](https://github.com/andyyahu/nyancat-rust/releases) has an archive for Linux on x86-64. The program in it is static, so it runs on any distribution. Download the archive and `SHA256SUMS` into one directory, then:
+
+```bash
+sha256sum --check SHA256SUMS
+tar -xzf nyancat-v*-x86_64-unknown-linux-musl.tar.gz
+cd nyancat-v*-x86_64-unknown-linux-musl
+sudo install -D -m 755 bin/nyancat /usr/local/bin/nyancat
+sudo install -D -m 644 share/man/man1/nyancat.1 /usr/local/share/man/man1/nyancat.1
+```
+
+Everything else, macOS included, builds from source.
 
 ### From source
 
 ```bash
+git clone https://github.com/andyyahu/nyancat-rust
+cd nyancat-rust
 # Install to $CARGO_HOME/bin (usually ~/.cargo/bin)
 cargo install --path . --locked
 ```
@@ -183,6 +197,7 @@ scripts/release_archive.sh
 - `scripts/` - Release verification, PTY smokes, and benchmark helpers
 - `tests/` - Loopback telnet and process-level CLI integration tests, byte-exact golden outputs, and the animation baseline
 - `systemd/` - Systemd service files for telnet server integration
+- `licenses/` - Notices of what is linked into the release binary, as far as the Rust toolchain does not bring them
 
 ### Engineering docs
 
@@ -200,3 +215,5 @@ scripts/release_archive.sh
 ## 📜 License
 
 Licensed under the [NCSA License](LICENSE).
+
+The program in a release also contains [musl](https://musl.libc.org/) and Rust's standard library. Their notices are in `licenses/` in the archive.

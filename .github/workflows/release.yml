@@ -1,13 +1,24 @@
 name: Release
 
+# A pushed tag is released. A pull request that touches what a release is made of
+# rehearses it: every step runs except the one that publishes.
 on:
   push:
     tags:
       - "v*"
+  pull_request:
+    branches:
+      - master
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/release_*.sh"
+      - "CHANGELOG"
+      - "Cargo.toml"
+      - "licenses/**"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build a release for (e.g. v1.6.0)"
+        description: "Existing tag to build a release for (vX.Y.Z)"
         required: true
 
 permissions:
@@ -16,6 +27,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  RELEASE_REF: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
@@ -28,13 +40,14 @@ jobs:
     timeout-minutes: 5
 
     steps:
-      - name: Checkout tag
+      - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          ref: ${{ env.RELEASE_REF }}
 
       - name: Match tag to package version
+        if: github.event_name != 'pull_request'
         run: |
           version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)
           test -n "$version"
@@ -51,11 +64,11 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - name: Checkout tag
+      - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          ref: ${{ env.RELEASE_REF }}
 
       - name: Install stable Rust
         run: |
@@ -74,67 +87,35 @@ jobs:
           echo "path=$archive" >> "$GITHUB_OUTPUT"
 
       - name: Stage Linux artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-linux
           path: ${{ steps.archive.outputs.path }}
           if-no-files-found: error
           retention-days: 1
 
-  macos:
-    name: macOS release artifact
-    needs: validate
-    runs-on: macos-latest
-    timeout-minutes: 20
-
-    steps:
-      - name: Checkout tag
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          ref: refs/tags/${{ env.RELEASE_TAG }}
-
-      - name: Install stable Rust
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-
-      - name: Test tagged source
-        run: cargo test --locked
-
-      - name: Build and exercise the terminal handling
-        run: |
-          target=$(scripts/release_target.sh)
-          cargo build --release --locked --target "$target"
-          python3 scripts/pty_resize_smoke.py "target/$target/release/nyancat"
-          python3 scripts/pty_leave_smoke.py "target/$target/release/nyancat"
-
-      - name: Build release archive
-        id: archive
-        run: |
-          archive=$(scripts/release_archive.sh | sed -n 's/^release archive: //p')
-          test -f "$archive"
-          echo "path=$archive" >> "$GITHUB_OUTPUT"
-
-      - name: Stage macOS artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: release-macos
-          path: ${{ steps.archive.outputs.path }}
-          if-no-files-found: error
-          retention-days: 1
-
+  # A platform joins the release with a job like the one above, which stages a
+  # release-* artifact, and its name in `needs`. All of those have to succeed.
   publish:
-    name: Publish GitHub Release
-    needs: [linux, macos]
+    name: Assemble and publish
+    needs: [linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ env.RELEASE_REF }}
+
+      - name: Write release notes
+        run: scripts/release_notes.sh > release-notes.md
+
       - name: Download release artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
           path: release-assets
@@ -145,17 +126,11 @@ jobs:
         run: sha256sum -- *.tar.gz > SHA256SUMS
 
       - name: Publish immutable GitHub Release
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          assets=(release-assets/*.tar.gz)
-          if [ "${#assets[@]}" -ne 2 ]; then
-            echo "expected two release archives, found ${#assets[@]}" >&2
-            exit 1
-          fi
-          release_files=("${assets[@]}" release-assets/SHA256SUMS)
-
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             is_draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)
             if [ "$is_draft" != true ]; then
@@ -165,6 +140,7 @@ jobs:
             gh release delete "$RELEASE_TAG" --yes
           fi
 
-          gh release create "$RELEASE_TAG" --draft --generate-notes --verify-tag
-          gh release upload "$RELEASE_TAG" "${release_files[@]}"
+          gh release create "$RELEASE_TAG" --draft --verify-tag \
+            --title "$RELEASE_TAG" --notes-file release-notes.md
+          gh release upload "$RELEASE_TAG" release-assets/*.tar.gz release-assets/SHA256SUMS
           gh release edit "$RELEASE_TAG" --draft=false

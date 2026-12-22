@@ -29,6 +29,7 @@ telnet_input_sink="$work_dir/telnet-invalid-input"
 telnet_input_out="$work_dir/telnet-input-error.out"
 telnet_input_err="$work_dir/telnet-input-error.err"
 help_out="$work_dir/help.out"
+release_notes="$work_dir/release-notes.md"
 package_list="$work_dir/package-list.out"
 archive_log="$work_dir/release-archive.log"
 archive_list="$work_dir/release-archive-list.out"
@@ -108,10 +109,15 @@ echo "== shell script syntax =="
 sh -n scripts/benchmark_matrix.sh
 sh -n scripts/benchmark_callgrind.sh
 sh -n scripts/release_archive.sh
+sh -n scripts/release_notes.sh
 sh -n scripts/release_target.sh
 sh -n scripts/update_goldens.sh
 sh -n scripts/golden_outputs.sh
 PYTHONPYCACHEPREFIX="$work_dir/pycache" python3 -m py_compile scripts/pty_resize_smoke.py scripts/pty_leave_smoke.py scripts/measure_session.py
+
+echo "== release notes =="
+# Fails when CHANGELOG has nothing to say about the version in Cargo.toml.
+scripts/release_notes.sh > "$release_notes"
 
 echo "== cargo package list =="
 cargo package --list --allow-dirty --locked > "$package_list"
@@ -122,6 +128,7 @@ check_contains "$package_list" "scripts/benchmark_matrix.sh" "package benchmark 
 check_contains "$package_list" "scripts/benchmark_callgrind.sh" "package callgrind benchmark"
 check_contains "$package_list" "scripts/measure_session.py" "package session measurement"
 check_contains "$package_list" "scripts/release_archive.sh" "package release archive helper"
+check_contains "$package_list" "scripts/release_notes.sh" "package release notes helper"
 check_contains "$package_list" "scripts/release_target.sh" "package release target helper"
 check_contains "$package_list" "scripts/release_check.sh" "package release check"
 check_contains "$package_list" "scripts/pty_resize_smoke.py" "package PTY resize smoke"
@@ -134,6 +141,7 @@ check_contains "$package_list" "tests/animation_baseline.txt" "package animation
 for golden in "$GOLDEN_DIR"/*.out; do
     check_contains "$package_list" "$golden" "package golden"
 done
+check_contains "$package_list" "licenses/musl.txt" "package license notices"
 check_contains "$package_list" "nyancat.1" "package manpage"
 check_contains "$package_list" "systemd/nyancat.socket" "package systemd socket"
 check_absent "$package_list" ".codex" "codex state file"
@@ -154,9 +162,12 @@ check_contains "$archive_list" "/bin/nyancat" "archive binary"
 check_contains "$archive_list" "/share/man/man1/nyancat.1" "archive manpage"
 check_contains "$archive_list" "/systemd/nyancat.socket" "archive systemd socket"
 check_contains "$archive_list" "/systemd/nyancat@.service" "archive systemd service"
-check_contains "$archive_list" "/docs/RELEASE_CHECKLIST.md" "archive release checklist"
+check_contains "$archive_list" "/ARCHITECTURE.md" "archive architecture notes"
 check_contains "$archive_list" "/README.md" "archive README"
 check_contains "$archive_list" "/LICENSE" "archive license"
+for notice in licenses/*.txt licenses/rust-std.html licenses/rust-std-MIT.txt licenses/rust-std-Unicode-3.0.txt; do
+    check_contains "$archive_list" "/$notice" "archive notice $notice"
+done
 check_absent "$archive_list" ".staging" "archive staging directory"
 
 tar -xzf "$archive_path" -C "$work_dir"

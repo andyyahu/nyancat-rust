@@ -171,6 +171,8 @@ Instructions per frame over 1,000 frames, Rust 1.97.0, valgrind 3.22, x86_64. A 
 | 2026-12-21 | `5b56aa4` | static musl (release) | 47,093 | 46,521 | 46,661 | 45,370 |
 | 2026-12-21 | `cfede8c` | glibc | 1,846 | 34,417 | 34,421 | 34,893 |
 | 2026-12-21 | `cfede8c` | static musl (release) | 1,511 | 34,520 | 34,524 | 35,017 |
+| 2026-12-22 | `066ae8c` | glibc | 1,817 | 34,403 | 34,404 | 34,877 |
+| 2026-12-22 | `066ae8c` | static musl (release) | 1,484 | 34,508 | 34,509 | 35,003 |
 
 About 1,300 of the 1,846 are starting the process and working out the updates, spread over the 1,000 frames. A frame after that takes about 530.
 
