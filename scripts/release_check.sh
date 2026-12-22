@@ -113,7 +113,7 @@ sh -n scripts/release_notes.sh
 sh -n scripts/release_target.sh
 sh -n scripts/update_goldens.sh
 sh -n scripts/golden_outputs.sh
-PYTHONPYCACHEPREFIX="$work_dir/pycache" python3 -m py_compile scripts/pty_resize_smoke.py scripts/pty_leave_smoke.py scripts/measure_session.py
+PYTHONPYCACHEPREFIX="$work_dir/pycache" python3 -m py_compile scripts/pty_resize_smoke.py scripts/pty_leave_smoke.py scripts/measure_session.py scripts/compare_original.py
 
 echo "== release notes =="
 # Fails when CHANGELOG has nothing to say about the version in Cargo.toml.
@@ -127,6 +127,7 @@ check_contains "$package_list" "src/main.rs" "package source"
 check_contains "$package_list" "scripts/benchmark_matrix.sh" "package benchmark matrix"
 check_contains "$package_list" "scripts/benchmark_callgrind.sh" "package callgrind benchmark"
 check_contains "$package_list" "scripts/measure_session.py" "package session measurement"
+check_contains "$package_list" "scripts/compare_original.py" "package comparison with the original"
 check_contains "$package_list" "scripts/release_archive.sh" "package release archive helper"
 check_contains "$package_list" "scripts/release_notes.sh" "package release notes helper"
 check_contains "$package_list" "scripts/release_target.sh" "package release target helper"
