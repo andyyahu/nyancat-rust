@@ -14,7 +14,7 @@ mod terminal;
 use cli::{CliAction, Config, parse_args, print_usage, print_version};
 use output::{EarlyEnd, Output};
 use render::{BenchmarkReport, Palette, RenderState, run};
-use runtime::TerminalSession;
+use runtime::{Loan, TerminalSession};
 use std::env;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
@@ -115,7 +115,7 @@ fn play(mut config: Config) -> Result<Option<BenchmarkReport>, EarlyEnd> {
 
     let palette = Palette::new(terminal_type);
     let state = RenderState::new(&config, terminal_size);
-    let mut session = TerminalSession::new(output, config.clear_screen)?;
+    let mut session = TerminalSession::enter(output, Loan::new(&config))?;
     run(&config, state, &palette, telnet_input, &mut session)
 }
 

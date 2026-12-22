@@ -300,29 +300,12 @@ pub(crate) fn run(
     mut telnet_input: Option<SessionInput>,
     session: &mut TerminalSession,
 ) -> Result<Option<BenchmarkReport>, EarlyEnd> {
-    let mut buffer = FrameBuffer::with_capacity(32 * 1024);
-
-    if config.set_title {
-        buffer.push_bytes(b"\x1bkNyanyanyanyanyanyanya...\x1b\\");
-        buffer.push_bytes(b"\x1b]1;Nyanyanyanyanyanyanya...\x07");
-        buffer.push_bytes(b"\x1b]2;Nyanyanyanyanyanyanya...\x07");
-    }
-
-    if config.clear_screen {
-        // Enter the alternate screen buffer so the animation runs on its own
-        // screen and the terminal's prior contents/scrollback are restored on
-        // exit (see runtime::restore_sequence).
-        buffer.push_bytes(b"\x1b[?1049h\x1b[H\x1b[2J\x1b[?25l");
-    } else {
-        buffer.push_bytes(b"\x1b[s");
-    }
-    session.send(buffer.as_bytes())?;
-
     if config.show_intro {
         show_intro(session, config)?;
     }
 
     let mut reel = Reel::new(Renderer::new(config, palette), state);
+    let mut buffer = FrameBuffer::with_capacity(32 * 1024);
     let mut render_loop = RenderLoop::new(config.delay);
     let mut benchmark = config.benchmark.then(BenchmarkTracker::new);
     let mut new_size = None;

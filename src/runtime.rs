@@ -1,11 +1,13 @@
+//! The terminal is borrowed. [`TerminalSession`] takes it over and hands it
+//! back, and nothing else changes its modes.
+
+use crate::cli::Config;
 use crate::output::{EarlyEnd, Output};
 use crate::sys;
 use std::io;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-
-static CLEAR_SCREEN_ON_EXIT: AtomicBool = AtomicBool::new(true);
-static RESIZE_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// How long an exit signal waits for stdout to take the restore sequence. Long
 /// enough for a busy terminal to drain its backlog (the restore still lands in
@@ -13,23 +15,87 @@ static RESIZE_PENDING: AtomicBool = AtomicBool::new(false);
 /// altogether cannot keep SIGTERM/SIGINT/SIGHUP from ending the process.
 const SIGNAL_RESTORE_GRACE: Duration = Duration::from_secs(1);
 
+/// The loan as the signal handlers see it: what was borrowed, settled before
+/// the first handler is installed, and whether it is out at the moment.
+static LOAN: OnceLock<Loan> = OnceLock::new();
+static BORROWED: AtomicBool = AtomicBool::new(false);
+static RESIZE_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// What a session borrows from the terminal, and therefore has to hand back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Loan {
+    screen: Screen,
+    title: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Screen {
+    /// A screen of its own, without a cursor. The one in use before, with
+    /// everything on it, is still there afterwards.
+    Alternate,
+    /// None. The animation is drawn at the cursor (`--no-clear`).
+    Inline,
+}
+
+impl Loan {
+    pub(crate) fn new(config: &Config) -> Self {
+        Self {
+            screen: if config.clear_screen {
+                Screen::Alternate
+            } else {
+                Screen::Inline
+            },
+            title: config.set_title,
+        }
+    }
+
+    /// The sequences that take the terminal over.
+    const fn taking(self) -> [&'static [u8]; 2] {
+        let title: &[u8] = if self.title {
+            b"\x1bkNyanyanyanyanyanyanya...\x1b\\\
+              \x1b]1;Nyanyanyanyanyanyanya...\x07\
+              \x1b]2;Nyanyanyanyanyanyanya...\x07"
+        } else {
+            b""
+        };
+        let screen: &[u8] = match self.screen {
+            Screen::Alternate => b"\x1b[?1049h\x1b[H\x1b[2J\x1b[?25l",
+            Screen::Inline => b"\x1b[s",
+        };
+        [title, screen]
+    }
+
+    /// The sequence that hands it back.
+    const fn returning(self) -> &'static [u8] {
+        match self.screen {
+            Screen::Alternate => b"\x1b[?25h\x1b[0m\x1b[?1049l",
+            Screen::Inline => b"\x1b[0m\n",
+        }
+    }
+}
+
 pub(crate) fn take_resize_pending() -> bool {
     RESIZE_PENDING.swap(false, Ordering::Relaxed)
 }
 
+/// The terminal while it is on loan. It is handed back when this is dropped,
+/// or by a signal handler when the process ends before that.
 pub(crate) struct TerminalSession {
     output: Output,
-    clear_screen: bool,
+    loan: Loan,
 }
 
 impl TerminalSession {
-    pub(crate) fn new(output: Output, clear_screen: bool) -> io::Result<Self> {
-        CLEAR_SCREEN_ON_EXIT.store(clear_screen, Ordering::Relaxed);
+    pub(crate) fn enter(output: Output, loan: Loan) -> Result<Self, EarlyEnd> {
+        let loan = *LOAN.get_or_init(|| loan);
         install_signal_handlers()?;
-        Ok(Self {
-            output,
-            clear_screen,
-        })
+
+        // Any part of the sequences may arrive even if the write fails, so the
+        // loan starts before it.
+        let mut session = Self { output, loan };
+        BORROWED.store(true, Ordering::Relaxed);
+        session.send(&loan.taking().concat())?;
+        Ok(session)
     }
 
     pub(crate) fn send(&mut self, bytes: &[u8]) -> Result<(), EarlyEnd> {
@@ -41,7 +107,8 @@ impl Drop for TerminalSession {
     fn drop(&mut self) {
         // How the session ended is already decided, and when it ended because
         // nobody reads any more this goes nowhere either.
-        let _ = self.output.send(restore_sequence(self.clear_screen));
+        let _ = self.output.send(self.loan.returning());
+        BORROWED.store(false, Ordering::Relaxed);
     }
 }
 
@@ -57,10 +124,7 @@ fn install_signal_handlers() -> io::Result<()> {
 }
 
 extern "C" fn handle_exit_signal(signal_number: i32) {
-    sys::write_stdout_raw(
-        restore_sequence(CLEAR_SCREEN_ON_EXIT.load(Ordering::Relaxed)),
-        sys::PollTimeout::from_duration(SIGNAL_RESTORE_GRACE),
-    );
+    hand_back_from_signal();
     if !sys::reraise_with_default(signal_number) {
         sys::exit(128 + signal_number);
     }
@@ -70,13 +134,15 @@ extern "C" fn handle_resize_signal(_: i32) {
     RESIZE_PENDING.store(true, Ordering::Relaxed);
 }
 
-fn restore_sequence(clear_screen: bool) -> &'static [u8] {
-    if clear_screen {
-        // Show the cursor, reset attributes, and leave the alternate screen
-        // buffer, which restores the terminal contents present before startup.
-        b"\x1b[?25h\x1b[0m\x1b[?1049l"
-    } else {
-        b"\x1b[0m\n"
+/// Does what dropping the session would, with nothing but async-signal-safe
+/// calls.
+fn hand_back_from_signal() {
+    if let Some(loan) = LOAN.get().filter(|_| BORROWED.load(Ordering::Relaxed)) {
+        sys::write_stdout_raw(
+            loan.returning(),
+            sys::PollTimeout::from_duration(SIGNAL_RESTORE_GRACE),
+        );
+        BORROWED.store(false, Ordering::Relaxed);
     }
 }
 
@@ -85,12 +151,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn restore_sequence_leaves_alternate_screen_when_clearing() {
-        assert_eq!(restore_sequence(true), b"\x1b[?25h\x1b[0m\x1b[?1049l");
+    fn a_session_borrows_the_alternate_screen_the_cursor_and_the_title() {
+        let loan = Loan::new(&Config::default());
+
+        assert_eq!(
+            loan.taking().concat(),
+            b"\x1bkNyanyanyanyanyanyanya...\x1b\\\
+              \x1b]1;Nyanyanyanyanyanyanya...\x07\
+              \x1b]2;Nyanyanyanyanyanyanya...\x07\
+              \x1b[?1049h\x1b[H\x1b[2J\x1b[?25l"
+        );
+        assert_eq!(loan.returning(), b"\x1b[?25h\x1b[0m\x1b[?1049l");
     }
 
     #[test]
-    fn restore_sequence_preserves_screen_when_requested() {
-        assert_eq!(restore_sequence(false), b"\x1b[0m\n");
+    fn no_clear_and_no_title_borrow_nothing_but_the_cursor_position() {
+        let loan = Loan::new(&Config {
+            clear_screen: false,
+            set_title: false,
+            ..Config::default()
+        });
+
+        assert_eq!(loan.taking().concat(), b"\x1b[s");
+        assert_eq!(loan.returning(), b"\x1b[0m\n");
     }
 }

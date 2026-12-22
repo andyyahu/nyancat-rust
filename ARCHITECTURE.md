@@ -56,7 +56,7 @@ Upstream is where the cat came from. It is not a reference for behavior here. A 
 | `render/benchmark.rs` | Benchmark frame accounting and stable report formatting. |
 | `render/screen.rs` | Test only: reads rendered bytes back into cells and colors, for the animation baseline and for comparing updates with complete pictures. |
 | `output.rs` | Everything that is written to stdout: one unbuffered write per call, how long to wait for a telnet client that stopped reading, and what a failed write means (`EarlyEnd`). |
-| `runtime.rs` | Terminal restore sequences, signal handlers, resize flag, and session RAII guard. |
+| `runtime.rs` | The loan: which terminal modes a session borrows (`Loan`), taking them and handing them back (`TerminalSession`), and the signal handlers, which do the same when a session is cut short. |
 | `sys.rs` | Everything that differs between platforms: the platform number table, Unix FFI declarations, and safe wrappers for signals, typed poll/read outcomes, write, ioctl, the stdout send timeout, and `_exit`. |
 | `main.rs` | Process-level composition and exit-code decisions. |
 
@@ -96,7 +96,7 @@ The geometric crop options (`--min-rows`, `--max-rows`, `--min-cols`, `--max-col
 
 ## Runtime And Signals
 
-Normal execution and unwinding panics restore the terminal through `TerminalSession` drop. Signal paths cannot rely on unwinding, so they use raw async-signal-compatible output. `SIGHUP`, `SIGINT`, and `SIGTERM` all restore first and are then re-raised with their default action, so callers observe the conventional signal status.
+`Loan` says what a session borrows and has both sequences, the one that takes it and the one that hands it back, so a mode cannot be added to one and forgotten in the other. `TerminalSession::enter` sends the first; a session that exists is a terminal on loan. Normal execution and unwinding panics hand it back when the session is dropped. Signal paths cannot rely on unwinding, so they do the same with raw async-signal-safe output. `SIGHUP`, `SIGINT`, and `SIGTERM` all restore first and are then re-raised with their default action, so callers observe the conventional signal status.
 
 `SIGPIPE` has no handler. Rust's runtime ignores it, so a closed pipe is a write error like any other and takes the same way out: the run ends, `TerminalSession` restores, and `main.rs` picks the exit status. A handler would end the process from inside a write and compete with that decision.
 
@@ -192,7 +192,7 @@ A session in xterm-256color at the default pace, release build, `5b56aa4` and `c
 - Keep raw frame strings inside `animation.rs`.
 - Open a new platform by adding its numbers to `PLATFORM` in `sys.rs`, from that platform's own headers.
 - Keep unsafe code inside `sys.rs`. This is compiler-enforced: the crate root carries `#![deny(unsafe_code)]` and only `mod sys` is `#[allow(unsafe_code)]`.
-- Keep terminal cleanup behavior centralized in `runtime.rs`.
+- Borrow another terminal mode only in `Loan`, and only if it can be handed back.
 - Keep telnet parser/state logic independently testable.
 - Update `ARCHITECTURE.md` when a module takes on a new responsibility.
 - Update `ROADMAP.md` when a deferred technical direction becomes accepted project scope.
